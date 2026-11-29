@@ -1,0 +1,10 @@
+EXPORTS
+    OpenAdapter
+    OpenAdapter10
+    OpenAdapter10_2
+    OpenAdapter12
+    QueryOglResource
+    NVAPI_Thunk
+    NVDEV_Thunk
+    NVENCODEAPI_Thunk
+    useCFGModules
