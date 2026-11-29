@@ -44,6 +44,43 @@ add_executable(proxy_load_test
 )
 target_link_libraries(proxy_load_test PRIVATE advapi32)
 
+# --- M2 Core (WDK-independent): DXBC recovery + RDC v1.2 / D3D11 v0x14 writer ---
+add_library(rd_core_static STATIC
+    src/capture/dxbc_recover.cpp
+    src/rdc/rdc_writer.cpp
+    src/rdc/d3d11_chunk_writer.cpp
+)
+target_link_libraries(rd_core_static PRIVATE d3d11 dxgi)
+
+add_executable(test_dxbc_recover
+    tests/unit/test_dxbc_recover.cpp
+)
+target_link_libraries(test_dxbc_recover PRIVATE rd_core_static d3d11 d3dcompiler)
+
+add_executable(test_rdc_writer
+    tests/unit/test_rdc_writer.cpp
+)
+target_link_libraries(test_rdc_writer PRIVATE rd_core_static d3d11 d3dcompiler)
+
+# --- D3D11 Sample Apps (run on NVIDIA dGPU via NvOptimusEnablement + DXGI enum) ---
+add_executable(sample_triangle
+    tests/d3d11_samples/sample_triangle.cpp
+)
+target_link_libraries(sample_triangle PRIVATE d3d11 dxgi d3dcompiler user32)
+
+# --- Headless RenderDuck GPU Replay Verifier (links against RenderDuck/x64/Release/riderduck.lib) ---
+set(RENDERDUCK_DIR "${CMAKE_SOURCE_DIR}/RenderDuck")
+if(EXISTS "${RENDERDUCK_DIR}/x64/Release/riderduck.lib")
+    add_executable(rdc_verify
+        tests/unit/rdc_verify.cpp
+    )
+    target_include_directories(rdc_verify PRIVATE "${RENDERDUCK_DIR}/riderduck")
+    target_link_libraries(rdc_verify PRIVATE "${RENDERDUCK_DIR}/x64/Release/riderduck.lib")
+    set_property(TARGET rdc_verify PROPERTY CXX_STANDARD 17)
+    # RiderDuck replay headers have benign MSVC W4 warnings; silence them for this test target
+    target_compile_options(rdc_verify PRIVATE /W3)
+endif()
+
 # --- Auto-detect official Windows 11 WDK (d3d10umddi.h) for M2/M3 ddi11_capture.dll ---
 file(GLOB WDK_D3D10UMDDI_CANDIDATES
     "C:/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0/um/d3d10umddi.h"
