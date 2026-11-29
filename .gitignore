@@ -1,0 +1,37 @@
+# Sibling RenderDuck repo (kept independent)
+RenderDuck/
+
+# Build outputs
+build/
+out/
+x64/
+Win32/
+Debug/
+Release/
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.dll
+*.exe
+*.tlog
+*.log
+*.lastbuildstate
+
+# Local host backups, captures, and runtime artifacts
+backups/
+captures/
+*.rdc
+*.rdc.tmp
+*.png
+*.reg
+nvldumdx_orig_path.txt
+
+# IDE files
+.vs/
+*.user
+*.suo
+*.VC.db
+*.opendb
