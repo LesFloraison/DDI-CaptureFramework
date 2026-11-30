@@ -63,9 +63,9 @@ struct SharedHandle {
         sa.nLength = sizeof(sa);
         sa.bInheritHandle = FALSE;
         PSECURITY_DESCRIPTOR pSD = nullptr;
-        // Permissive DACL so both normal and elevated processes in the user session can access
+        // Permissive DACL + Low Integrity SACL so Low/Medium/High processes can all read & write
         if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                L"D:(A;;GA;;;AU)(A;;GA;;;WD)", SDDL_REVISION_1, &pSD, nullptr)) {
+                L"D:(A;;GA;;;AU)(A;;GA;;;WD)S:(ML;;NW;;;LW)", SDDL_REVISION_1, &pSD, nullptr)) {
             sa.lpSecurityDescriptor = pSD;
         }
 

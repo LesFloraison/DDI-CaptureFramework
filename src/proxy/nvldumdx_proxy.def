@@ -1,4 +1,5 @@
 EXPORTS
+    GetNvCameraUsageMode
     OpenAdapter
     OpenAdapter10
     OpenAdapter10_2
@@ -7,4 +8,5 @@ EXPORTS
     NVAPI_Thunk
     NVDEV_Thunk
     NVENCODEAPI_Thunk
+    getNvldumdHeapFunctionTable
     useCFGModules

@@ -99,7 +99,7 @@ struct D3D11PipelineStateSnapshot {
         uint32_t   sampleMask        = 0xFFFFFFFFu;
         ResourceId depthView         = kNullResourceId;
         ResourceId renderTargets[kNumRTVs] = {};
-        uint32_t   uavStartSlot      = 0;
+        uint32_t   uavStartSlot      = kNumRTVs;
         ResourceId uavs[kNumUAVs]    = {};
     } om;
 

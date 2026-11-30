@@ -110,16 +110,16 @@ inline bool ShouldAttachCapture(const RdDrvSharedControl* ctl, const wchar_t* ex
         return false;
     }
 
-    const LONG mode = InterlockedCompareExchange(
-        const_cast<volatile LONG*>(&ctl->mode), 0, 0);
+    // Pure volatile load (aligned 32-bit load is atomic on x64 and safe on FILE_MAP_READ pages;
+    // NEVER use InterlockedCompareExchange on a read-only mapping because LOCK CMPXCHG faults!)
+    const LONG mode = ctl->mode;
 
     if (mode == MODE_DISABLED) {
         return false;
     }
 
     if (mode == MODE_WHITELIST) {
-        LONG count = InterlockedCompareExchange(
-            const_cast<volatile LONG*>(&ctl->whitelistCount), 0, 0);
+        LONG count = ctl->whitelistCount;
         if (count < 0) count = 0;
         if (count > static_cast<LONG>(kMaxWhitelist)) count = static_cast<LONG>(kMaxWhitelist);
 

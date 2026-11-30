@@ -1,0 +1,3 @@
+LIBRARY ddi11_capture
+EXPORTS
+    Capture_OnOpenAdapter10_2

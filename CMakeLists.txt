@@ -106,7 +106,24 @@ if(WDK_D3D10UMDDI_CANDIDATES)
     get_filename_component(WDK_VER_DIR "${WDK_UM_INCLUDE_DIR}" DIRECTORY)
     message(STATUS "Found official WDK d3d10umddi.h at: ${WDK_D3D10UMDDI_HEADER}")
     set(HAVE_WDK_D3D10UMDDI TRUE)
+
+    # --- M2/M3: Pure Driver-Native D3D11 DDI Capture Engine (ddi11_capture.dll) ---
+    add_library(ddi11_capture SHARED
+        src/capture/capture_entry.cpp
+        src/capture/ipc_client.cpp
+        src/capture/ddi11_adapter.cpp
+        src/capture/ddi11_state.cpp
+        src/capture/ddi11_initstate.cpp
+        src/capture/ddi11_frame_builder.cpp
+        src/capture/ddi11_device_hooks.cpp
+        src/capture/ddi11_capture.def
+    )
+    target_include_directories(ddi11_capture PRIVATE
+        "${WDK_UM_INCLUDE_DIR}"
+        "${WDK_VER_DIR}/shared"
+    )
+    target_link_libraries(ddi11_capture PRIVATE rd_core_static advapi32)
 else()
-    message(STATUS "WDK d3d10umddi.h not yet installed; building M1 targets only.")
+    message(STATUS "WDK d3d10umddi.h not yet installed; building WDK-independent targets only.")
     set(HAVE_WDK_D3D10UMDDI FALSE)
 endif()

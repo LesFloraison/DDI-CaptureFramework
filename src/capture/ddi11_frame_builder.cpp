@@ -1,0 +1,348 @@
+#include "capture/ddi11_frame_builder.h"
+
+#include "capture/ipc_client.h"
+#include "common/logging.h"
+#include "rdc/d3d11_chunk_writer.h"
+#include "rdc/rdc_writer.h"
+
+#include <algorithm>
+#include <vector>
+
+namespace rd {
+
+namespace {
+
+void BuildSubresourcePayloads(const std::vector<SubresourceBytes>& src,
+                              std::vector<TextureSubresourcePayload>& dst) {
+    dst.clear();
+    dst.reserve(src.size());
+    for (const auto& s : src) {
+        TextureSubresourcePayload p = {};
+        p.data       = s.data.empty() ? nullptr : s.data.data();
+        p.byteLength = static_cast<uint32_t>(s.data.size());
+        p.rowPitch   = s.rowPitch;
+        p.depthPitch = s.depthPitch;
+        dst.push_back(p);
+    }
+}
+
+void EmitResourceCreation(ByteStream& stream, DeviceContext& dev, const ResourceRecord& res) {
+    if (res.id == dev.activeCap.presentSwapBufferId &&
+        (res.dimension == D3D10DDIRESOURCE_TEXTURE2D || res.dimension == D3D10DDIRESOURCE_TEXTURECUBE)) {
+        D3D11_TEXTURE2D_DESC bbDesc = res.tex2DDesc;
+        // Ensure swapchain backbuffer is replayable as RTV + SRV
+        bbDesc.BindFlags |= D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        bbDesc.Usage = D3D11_USAGE_DEFAULT;
+        bbDesc.CPUAccessFlags = 0;
+        d3d11_rdc::WriteCreateSwapBuffer(stream, 0, res.id, bbDesc);
+        d3d11_rdc::WriteSetResourceName(stream, res.id, "SwapChain Backbuffer");
+        return;
+    }
+
+    switch (res.dimension) {
+        case D3D10DDIRESOURCE_BUFFER:
+        case D3D11DDIRESOURCE_BUFFEREX: {
+            const void* initPtr = nullptr;
+            bool hadInit = true;
+
+            // Priority 1: Live pre-frame GPU readback snapshot
+            auto itSnap = dev.activeCap.initialResources.find(res.id);
+            if (itSnap != dev.activeCap.initialResources.end() &&
+                itSnap->second.valid &&
+                itSnap->second.bufferBytes.size() == res.bufDesc.ByteWidth) {
+                initPtr = itSnap->second.bufferBytes.data();
+                hadInit = true;
+            }
+            // Priority 2: Immutable creation data
+            else if (res.immutableBufferBytes.size() == res.bufDesc.ByteWidth) {
+                initPtr = res.immutableBufferBytes.data();
+                hadInit = true;
+            }
+            // Priority 3: CPU shadow mirror
+            else if (res.cpuShadow.size() == res.bufDesc.ByteWidth) {
+                initPtr = res.cpuShadow.data();
+                hadInit = true;
+            } else {
+                // Zero-initialized buffer
+                initPtr = nullptr;
+                hadInit = (res.usage == D3D11_USAGE_IMMUTABLE);
+            }
+
+            d3d11_rdc::WriteCreateBuffer(stream, res.bufDesc, res.id, initPtr, hadInit);
+            break;
+        }
+
+        case D3D10DDIRESOURCE_TEXTURE1D: {
+            std::vector<TextureSubresourcePayload> payloads;
+            const std::vector<TextureSubresourcePayload>* pInit = nullptr;
+            if ((res.usage == D3D11_USAGE_IMMUTABLE ||
+                 (res.createdAtCaptureEpoch != 0 && res.createdAtCaptureEpoch == dev.activeCap.epoch)) &&
+                !res.immutableTexSubresources.empty()) {
+                BuildSubresourcePayloads(res.immutableTexSubresources, payloads);
+                pInit = &payloads;
+            }
+            d3d11_rdc::WriteCreateTexture1D(stream, res.tex1DDesc, res.id, pInit);
+            break;
+        }
+
+        case D3D10DDIRESOURCE_TEXTURE2D:
+        case D3D10DDIRESOURCE_TEXTURECUBE: {
+            std::vector<TextureSubresourcePayload> payloads;
+            const std::vector<TextureSubresourcePayload>* pInit = nullptr;
+            if ((res.usage == D3D11_USAGE_IMMUTABLE ||
+                 (res.createdAtCaptureEpoch != 0 && res.createdAtCaptureEpoch == dev.activeCap.epoch)) &&
+                !res.immutableTexSubresources.empty()) {
+                BuildSubresourcePayloads(res.immutableTexSubresources, payloads);
+                pInit = &payloads;
+            }
+            d3d11_rdc::WriteCreateTexture2D(stream, res.tex2DDesc, res.id, pInit);
+            break;
+        }
+
+        case D3D10DDIRESOURCE_TEXTURE3D: {
+            std::vector<TextureSubresourcePayload> payloads;
+            const std::vector<TextureSubresourcePayload>* pInit = nullptr;
+            if ((res.usage == D3D11_USAGE_IMMUTABLE ||
+                 (res.createdAtCaptureEpoch != 0 && res.createdAtCaptureEpoch == dev.activeCap.epoch)) &&
+                !res.immutableTexSubresources.empty()) {
+                BuildSubresourcePayloads(res.immutableTexSubresources, payloads);
+                pInit = &payloads;
+            }
+            d3d11_rdc::WriteCreateTexture3D(stream, res.tex3DDesc, res.id, pInit);
+            break;
+        }
+
+        default:
+            break;
+    }
+}
+
+void EmitViewCreation(ByteStream& stream, const ViewRecord& view) {
+    switch (view.kind) {
+        case ViewKind::SRV:
+            if (view.usesV1Desc) {
+                d3d11_rdc::WriteCreateSRV1(stream, view.resourceId, &view.srvDesc1, view.id);
+            } else {
+                d3d11_rdc::WriteCreateSRV(stream, view.resourceId, &view.srvDesc, view.id);
+            }
+            break;
+        case ViewKind::RTV:
+            if (view.usesV1Desc) {
+                d3d11_rdc::WriteCreateRTV1(stream, view.resourceId, &view.rtvDesc1, view.id);
+            } else {
+                d3d11_rdc::WriteCreateRTV(stream, view.resourceId, &view.rtvDesc, view.id);
+            }
+            break;
+        case ViewKind::DSV:
+            d3d11_rdc::WriteCreateDSV(stream, view.resourceId, &view.dsvDesc, view.id);
+            break;
+        case ViewKind::UAV:
+            if (view.usesV1Desc) {
+                d3d11_rdc::WriteCreateUAV1(stream, view.resourceId, &view.uavDesc1, view.id);
+            } else {
+                d3d11_rdc::WriteCreateUAV(stream, view.resourceId, &view.uavDesc, view.id);
+            }
+            break;
+    }
+}
+
+void EmitShaderCreation(ByteStream& stream, const ShaderRecord& sh) {
+    if (sh.dxbc.empty()) return;
+
+    if (sh.stage == ShaderStageKind::Geometry && sh.hasStreamOut) {
+        std::vector<D3D11_SO_DECLARATION_ENTRY> entries;
+        entries.reserve(sh.soDecls.size());
+        for (const auto& d : sh.soDecls) {
+            D3D11_SO_DECLARATION_ENTRY e = {};
+            e.Stream         = d.stream;
+            e.SemanticName   = d.semanticName.empty() ? nullptr : d.semanticName.c_str();
+            e.SemanticIndex  = d.semanticIndex;
+            e.StartComponent = d.startComponent;
+            e.ComponentCount = d.componentCount;
+            e.OutputSlot     = d.outputSlot;
+            entries.push_back(e);
+        }
+        d3d11_rdc::WriteCreateGeometryShaderWithStreamOutput(
+            stream,
+            sh.dxbc.data(), sh.dxbc.size(),
+            entries.empty() ? nullptr : entries.data(),
+            static_cast<uint32_t>(entries.size()),
+            sh.soBufferStrides.empty() ? nullptr : sh.soBufferStrides.data(),
+            static_cast<uint32_t>(sh.soBufferStrides.size()),
+            sh.soRasterizedStream,
+            sh.id,
+            kNullResourceId);
+    } else {
+        d3d11_rdc::WriteCreateShader(stream, sh.stage, sh.dxbc.data(), sh.dxbc.size(), sh.id);
+    }
+}
+
+void EmitInputLayoutCreation(ByteStream& stream, InputLayoutRecord& layout) {
+    EnsureInputLayoutFallbackResolved(layout);
+    if (layout.signatureDxbc.empty()) return;
+
+    std::vector<D3D11_INPUT_ELEMENT_DESC> descs;
+    descs.reserve(layout.elements.size());
+    for (const auto& el : layout.elements) {
+        D3D11_INPUT_ELEMENT_DESC d = {};
+        d.SemanticName         = el.semanticName.c_str();
+        d.SemanticIndex        = el.semanticIndex;
+        d.Format               = el.format;
+        d.InputSlot            = el.inputSlot;
+        d.AlignedByteOffset    = el.alignedByteOffset;
+        d.InputSlotClass       = el.inputSlotClass;
+        d.InstanceDataStepRate = el.instanceDataStepRate;
+        descs.push_back(d);
+    }
+
+    d3d11_rdc::WriteCreateInputLayout(stream,
+                                      descs.empty() ? nullptr : descs.data(),
+                                      static_cast<uint32_t>(descs.size()),
+                                      layout.signatureDxbc.data(),
+                                      layout.signatureDxbc.size(),
+                                      layout.id);
+}
+
+} // namespace
+
+bool AssembleAndWriteRdcCapture(DeviceContext& dev, const std::wstring& outFilePath) {
+    auto& cap = dev.activeCap;
+
+    // Make sure any referenced InputLayout that still wasn't paired tries matching captured VSs first
+    for (auto& layout : cap.capturedInputLayouts) {
+        if (layout && !layout->resolved) {
+            for (const auto& sh : cap.capturedShaders) {
+                if (sh && sh->stage == ShaderStageKind::Vertex) {
+                    if (ResolveInputLayoutAgainstVS(*layout, sh.get())) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // Estimate capacity generously to avoid reallocations
+    ByteStream stream(cap.cmdStream.Size() + 256 * 1024);
+
+    // 1. DriverInit
+    d3d11_rdc::WriteDriverInit(stream, dev.initParams);
+
+    // 2. DeviceInitialisation
+    d3d11_rdc::WriteDeviceInitialisation(stream, dev.immediateContextId);
+
+    // 3. Referenced Resource Creation Chunks (strict dependency order:
+    //    Resources -> Shaders -> Views -> InputLayouts -> States -> Queries)
+    for (const auto& res : cap.capturedResources) {
+        if (res) EmitResourceCreation(stream, dev, *res);
+    }
+    for (const auto& sh : cap.capturedShaders) {
+        if (sh) EmitShaderCreation(stream, *sh);
+    }
+    for (const auto& v : cap.capturedViews) {
+        if (v) EmitViewCreation(stream, *v);
+    }
+    for (auto& il : cap.capturedInputLayouts) {
+        if (il) EmitInputLayoutCreation(stream, *il);
+    }
+    for (const auto& bs : cap.capturedBlendStates) {
+        if (!bs) continue;
+        if (bs->usesV1) d3d11_rdc::WriteCreateBlendState1(stream, bs->desc1, bs->id);
+        else            d3d11_rdc::WriteCreateBlendState(stream, bs->desc, bs->id);
+    }
+    for (const auto& ds : cap.capturedDepthStates) {
+        if (ds) d3d11_rdc::WriteCreateDepthStencilState(stream, ds->desc, ds->id);
+    }
+    for (const auto& rs : cap.capturedRastStates) {
+        if (!rs) continue;
+        if (rs->usesV2) d3d11_rdc::WriteCreateRasterizerState2(stream, rs->desc2, rs->id);
+        else            d3d11_rdc::WriteCreateRasterizerState(stream, rs->desc, rs->id);
+    }
+    for (const auto& sm : cap.capturedSamplers) {
+        if (sm) d3d11_rdc::WriteCreateSamplerState(stream, sm->desc, sm->id);
+    }
+    for (const auto& q : cap.capturedQueries) {
+        if (!q) continue;
+        if (q->isPredicate) d3d11_rdc::WriteCreatePredicate(stream, q->desc, q->id);
+        else                d3d11_rdc::WriteCreateQuery(stream, q->desc, q->id);
+    }
+
+    // 4. InitialContents Chunks (Textures & UAV Counters; Buffers embed data directly in CreateBuffer!)
+    std::vector<InitialContentsNeededEntry> initNeeded;
+    for (const auto& res : cap.capturedResources) {
+        if (!res) continue;
+        if (res->dimension == D3D10DDIRESOURCE_BUFFER || res->dimension == D3D11DDIRESOURCE_BUFFEREX) {
+            continue;
+        }
+
+        auto it = cap.initialResources.find(res->id);
+        if (it != cap.initialResources.end() && it->second.valid && !it->second.texSubresources.empty()) {
+            std::vector<TextureSubresourcePayload> payloads;
+            BuildSubresourcePayloads(it->second.texSubresources, payloads);
+
+            if (res->dimension == D3D10DDIRESOURCE_TEXTURE1D) {
+                d3d11_rdc::WriteInitialStateTexture1D(stream, res->id, payloads);
+                initNeeded.push_back({ res->id, true });
+            } else if (res->dimension == D3D10DDIRESOURCE_TEXTURE2D ||
+                       res->dimension == D3D10DDIRESOURCE_TEXTURECUBE) {
+                d3d11_rdc::WriteInitialStateTexture2D(stream, res->id, payloads);
+                initNeeded.push_back({ res->id, true });
+            } else if (res->dimension == D3D10DDIRESOURCE_TEXTURE3D) {
+                d3d11_rdc::WriteInitialStateTexture3D(stream, res->id, payloads);
+                initNeeded.push_back({ res->id, true });
+            }
+        } else if (res->id == cap.presentSwapBufferId) {
+            initNeeded.push_back({ res->id, false });
+        }
+    }
+
+    for (const auto& kv : cap.initialUavCounters) {
+        d3d11_rdc::WriteInitialStateUAV(stream, kv.first, kv.second);
+        initNeeded.push_back({ kv.first, true });
+    }
+
+    // 5. InitialContentsList
+    d3d11_rdc::WriteInitialContentsList(stream, initNeeded);
+
+    // 6. CaptureScope
+    d3d11_rdc::WriteCaptureScope(stream, cap.frameNumber);
+
+    // 7. CaptureBegin (Initial Pipeline State)
+    d3d11_rdc::WriteCaptureBegin(stream, cap.startState);
+
+    // 8. Recorded Frame Command Stream
+    if (!cap.cmdStream.Empty()) {
+        stream.AppendAligned(cap.cmdStream);
+    }
+
+    // 9. SwapchainPresent + CaptureEnd
+    d3d11_rdc::WriteSwapchainPresent(stream, dev.immediateContextId,
+                                     cap.presentSyncInterval, cap.presentFlags);
+    d3d11_rdc::WriteCaptureEnd(stream, dev.immediateContextId);
+
+    // 10. Write LZ4-compressed .rdc file to disk
+    LARGE_INTEGER freq = {};
+    QueryPerformanceFrequency(&freq);
+    const double timeFreq = (freq.QuadPart > 0) ? (static_cast<double>(freq.QuadPart) / 1000.0) : 1.0;
+
+    bool ok = RdcFileWriter::WriteD3D11CaptureFile(
+        outFilePath,
+        stream.Data(),
+        stream.Size(),
+        cap.startQpc,
+        timeFreq,
+        nullptr,
+        true);
+
+    rd_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(), ok ? 2 : 1, "ddi11cap",
+                     "%s RDC '%ls' (uncompressed=%zu bytes, resources=%zu, views=%zu, shaders=%zu, initStates=%zu)",
+                     ok ? "Wrote" : "FAILED writing",
+                     outFilePath.c_str(),
+                     stream.Size(),
+                     cap.capturedResources.size(),
+                     cap.capturedViews.size(),
+                     cap.capturedShaders.size(),
+                     cap.initialResources.size());
+    return ok;
+}
+
+} // namespace rd

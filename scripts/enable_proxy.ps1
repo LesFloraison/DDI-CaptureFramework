@@ -1,7 +1,8 @@
 #Requires -RunAsAdministrator
 param(
     [string]$ProxyDllPath = "",
-    [switch]$AllowSingleGpu
+    [switch]$AllowSingleGpu,
+    [switch]$NoRestartAdapter
 )
 
 $ErrorActionPreference = "Stop"
@@ -62,4 +63,16 @@ for ($i = 0; $i -lt $verify.Count; $i++) {
     Write-Host "  Slot[$i]: $($verify[$i]) $tag"
 }
 Write-Host "Companion path file written: $origPathTxt"
+
+if (-not $NoRestartAdapter -and $nonNvGpus) {
+    $nvPnp = Get-PnpDevice -Class Display -Status OK | Where-Object { $_.InstanceId -match "VEN_10DE" } | Select-Object -First 1
+    if ($nvPnp) {
+        Write-Host "Reloading NVIDIA dGPU PnP device ($($nvPnp.FriendlyName)) so dxgkrnl refreshes UserModeDriverName..." -ForegroundColor Cyan
+        Disable-PnpDevice -InstanceId $nvPnp.InstanceId -Confirm:$false -ErrorAction Stop
+        Start-Sleep -Milliseconds 300
+        Enable-PnpDevice -InstanceId $nvPnp.InstanceId -Confirm:$false -ErrorAction Stop
+        Start-Sleep -Milliseconds 500
+    }
+}
+
 Write-Host "Reminder: Run disable_proxy.ps1 immediately after testing, and do not launch online anti-cheat games while enabled." -ForegroundColor Yellow

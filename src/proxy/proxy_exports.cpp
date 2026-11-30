@@ -10,30 +10,34 @@ HMODULE g_hProxyModule = nullptr;
 
 namespace {
 
-using PFN_OpenAdapter       = HRESULT (WINAPI*)(void*);
-using PFN_OpenAdapter10     = HRESULT (WINAPI*)(void*);
-using PFN_OpenAdapter10_2   = HRESULT (WINAPI*)(void*);
-using PFN_OpenAdapter12     = HRESULT (WINAPI*)(void*);
-using PFN_QueryOglResource  = BOOL    (WINAPI*)(void*);
-using PFN_NVAPI_Thunk       = HRESULT (WINAPI*)(uint64_t, uint32_t, void*, size_t);
-using PFN_NVDEV_Thunk       = void*   (__cdecl*)(uint32_t);
-using PFN_NVENCODEAPI_Thunk = HRESULT (WINAPI*)(uint64_t, uint32_t, void*, size_t);
-using PFN_useCFGModules     = bool    (__cdecl*)();
+using PFN_OpenAdapter                = HRESULT (WINAPI*)(void*);
+using PFN_OpenAdapter10              = HRESULT (WINAPI*)(void*);
+using PFN_OpenAdapter10_2            = HRESULT (WINAPI*)(void*);
+using PFN_OpenAdapter12              = HRESULT (WINAPI*)(void*);
+using PFN_QueryOglResource           = BOOL    (WINAPI*)(void*);
+using PFN_NVAPI_Thunk                = HRESULT (WINAPI*)(uint64_t, uint32_t, void*, size_t);
+using PFN_NVDEV_Thunk                = void*   (__cdecl*)(uint32_t);
+using PFN_NVENCODEAPI_Thunk          = HRESULT (WINAPI*)(uint64_t, uint32_t, void*, size_t);
+using PFN_useCFGModules              = bool    (__cdecl*)();
+using PFN_GetNvCameraUsageMode       = uint32_t(__cdecl*)();
+using PFN_getNvldumdHeapFunctionTable = void*  (__cdecl*)();
 
 // Companion capture engine entrypoint (ddi11_capture.dll, loaded lazily ONLY for matched processes)
 using PFN_CaptureOnOpenAdapter10_2 = HRESULT (__cdecl*)(void* pOpenAdapterArgs, HMODULE hOrigNvldumd);
 
 struct OrigNvldumdProcs {
-    HMODULE               hOrig             = nullptr;
-    PFN_OpenAdapter       OpenAdapter       = nullptr;
-    PFN_OpenAdapter10     OpenAdapter10     = nullptr;
-    PFN_OpenAdapter10_2   OpenAdapter10_2   = nullptr;
-    PFN_OpenAdapter12     OpenAdapter12     = nullptr;
-    PFN_QueryOglResource  QueryOglResource  = nullptr;
-    PFN_NVAPI_Thunk       NVAPI_Thunk       = nullptr;
-    PFN_NVDEV_Thunk       NVDEV_Thunk       = nullptr;
-    PFN_NVENCODEAPI_Thunk NVENCODEAPI_Thunk = nullptr;
-    PFN_useCFGModules     useCFGModules     = nullptr;
+    HMODULE                         hOrig                       = nullptr;
+    PFN_OpenAdapter                 OpenAdapter                 = nullptr;
+    PFN_OpenAdapter10               OpenAdapter10               = nullptr;
+    PFN_OpenAdapter10_2             OpenAdapter10_2             = nullptr;
+    PFN_OpenAdapter12               OpenAdapter12               = nullptr;
+    PFN_QueryOglResource            QueryOglResource            = nullptr;
+    PFN_NVAPI_Thunk                 NVAPI_Thunk                 = nullptr;
+    PFN_NVDEV_Thunk                 NVDEV_Thunk                 = nullptr;
+    PFN_NVENCODEAPI_Thunk           NVENCODEAPI_Thunk           = nullptr;
+    PFN_useCFGModules               useCFGModules               = nullptr;
+    PFN_GetNvCameraUsageMode        GetNvCameraUsageMode        = nullptr;
+    PFN_getNvldumdHeapFunctionTable getNvldumdHeapFunctionTable = nullptr;
 };
 
 INIT_ONCE g_origInitOnce = INIT_ONCE_STATIC_INIT;
@@ -173,8 +177,10 @@ BOOL CALLBACK InitOrigNvldumdCallback(PINIT_ONCE, PVOID, PVOID*) {
     g_orig.QueryOglResource  = reinterpret_cast<PFN_QueryOglResource>(GetProcAddress(hOrig, "QueryOglResource"));
     g_orig.NVAPI_Thunk       = reinterpret_cast<PFN_NVAPI_Thunk>(GetProcAddress(hOrig, "NVAPI_Thunk"));
     g_orig.NVDEV_Thunk       = reinterpret_cast<PFN_NVDEV_Thunk>(GetProcAddress(hOrig, "NVDEV_Thunk"));
-    g_orig.NVENCODEAPI_Thunk = reinterpret_cast<PFN_NVENCODEAPI_Thunk>(GetProcAddress(hOrig, "NVENCODEAPI_Thunk"));
-    g_orig.useCFGModules     = reinterpret_cast<PFN_useCFGModules>(GetProcAddress(hOrig, "useCFGModules"));
+    g_orig.NVENCODEAPI_Thunk           = reinterpret_cast<PFN_NVENCODEAPI_Thunk>(GetProcAddress(hOrig, "NVENCODEAPI_Thunk"));
+    g_orig.useCFGModules               = reinterpret_cast<PFN_useCFGModules>(GetProcAddress(hOrig, "useCFGModules"));
+    g_orig.GetNvCameraUsageMode        = reinterpret_cast<PFN_GetNvCameraUsageMode>(GetProcAddress(hOrig, "GetNvCameraUsageMode"));
+    g_orig.getNvldumdHeapFunctionTable = reinterpret_cast<PFN_getNvldumdHeapFunctionTable>(GetProcAddress(hOrig, "getNvldumdHeapFunctionTable"));
     return TRUE;
 }
 
@@ -203,7 +209,7 @@ bool CheckIfProcessShouldAttach(LONG& outLogLevel) {
     bool attach = false;
     if (ctl) {
         if (rd_drv::IsSharedControlValid(ctl)) {
-            outLogLevel = InterlockedCompareExchange(const_cast<volatile LONG*>(&ctl->logLevel), 0, 0);
+            outLogLevel = ctl->logLevel; // Pure volatile load (safe on FILE_MAP_READ page)
             attach = rd_drv::ShouldAttachCapture(ctl, exeLower);
         }
         UnmapViewOfFile(ctl);
@@ -279,7 +285,7 @@ HRESULT WINAPI OpenAdapter10_2(void* pArgs) {
                              static_cast<unsigned>(capHr));
         }
     } else {
-        rd_drv::DebugLog(logLevel, 2, "nvproxy", "ddi11_capture.dll not present; pure passthrough active");
+        rd_drv::DebugLog(logLevel, 2, "nvproxy", "ddi11_capture.dll failed to load (lastErr=%lu)", GetLastError());
     }
     tls_inOpenAdapter10_2 = false;
 
@@ -314,6 +320,16 @@ HRESULT WINAPI NVENCODEAPI_Thunk(uint64_t hDevice, uint32_t method, void* data, 
 bool __cdecl useCFGModules() {
     if (!EnsureOrigLoaded() || !g_orig.useCFGModules) return false;
     return g_orig.useCFGModules();
+}
+
+uint32_t __cdecl GetNvCameraUsageMode() {
+    if (!EnsureOrigLoaded() || !g_orig.GetNvCameraUsageMode) return 0;
+    return g_orig.GetNvCameraUsageMode();
+}
+
+void* __cdecl getNvldumdHeapFunctionTable() {
+    if (!EnsureOrigLoaded() || !g_orig.getNvldumdHeapFunctionTable) return nullptr;
+    return g_orig.getNvldumdHeapFunctionTable();
 }
 
 } // extern "C"

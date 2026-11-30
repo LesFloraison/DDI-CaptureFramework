@@ -24,6 +24,17 @@ inline void DebugLog(LONG currentLevel, LONG msgLevel, const char* tag, const ch
         buf[total] = '\0';
     }
     OutputDebugStringA(buf);
+
+    if (currentLevel >= 3) {
+        HANDLE hFile = CreateFileW(L"D:\\AGYrepo\\renderduck_drv\\captures\\drv_debug.log",
+                                   FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                   nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hFile != INVALID_HANDLE_VALUE) {
+            DWORD written = 0;
+            WriteFile(hFile, buf, static_cast<DWORD>(total), &written, nullptr);
+            CloseHandle(hFile);
+        }
+    }
 }
 
 } // namespace rd_drv
