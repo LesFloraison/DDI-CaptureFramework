@@ -315,7 +315,9 @@ struct DeviceContext {
     rd_drv::CaptureState    captureState       = rd_drv::CAP_IDLE;
     uint32_t                nextSwapBufIdx     = 0;
     bool                    seenRealDxgiPresent = false;
+    bool                    seenCrossAdapterCopyPresent = false;
     bool                    hasCommandsSincePresent = false;
+    bool                    swapCandidateWrittenSincePresent = false;
     std::shared_ptr<ResourceRecord> lastSwapCandidate;
     ActiveFrameCapture      activeCap;
 

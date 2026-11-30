@@ -386,7 +386,11 @@ void BuildSignatureChunk(const DxbcSigEntry* entries, uint32_t count, bool isOut
 
     for (uint32_t i = 0; i < count; ++i) {
         const DxbcSigEntry& e = entries[i];
-        uint32_t compType = e.componentType ? e.componentType : 3u; // FLOAT32 default
+        const uint32_t compType = e.componentType ? e.componentType : 3u; // FLOAT32 default
+        // DXBC spec: ISGN rwMask = AlwaysReadsMask (1 = read); OSGN rwMask = NeverWritesMask (0 = written).
+        const uint8_t mask   = e.mask & 0xFu;
+        const uint8_t rwMask = isOutput ? static_cast<uint8_t>((~mask) & 0xFu)
+                                        : static_cast<uint8_t>((e.rwMask ? e.rwMask : mask) & mask);
         if (needV1) {
             DxbcSigElem32 el = {};
             el.stream          = e.stream;
@@ -395,8 +399,8 @@ void BuildSignatureChunk(const DxbcSigEntry* entries, uint32_t count, bool isOut
             el.systemValueType = e.systemValue;
             el.componentType   = compType;
             el.registerNum     = e.registerNum;
-            el.mask            = e.mask;
-            el.rwMask          = e.rwMask;
+            el.mask            = mask;
+            el.rwMask          = rwMask;
             el.minPrecision    = e.minPrecision;
             std::memcpy(outPayload.data() + sizeof(hdr) + i * sizeof(el), &el, sizeof(el));
         } else {
@@ -406,8 +410,8 @@ void BuildSignatureChunk(const DxbcSigEntry* entries, uint32_t count, bool isOut
             el.systemValueType = e.systemValue;
             el.componentType   = compType;
             el.registerNum     = e.registerNum;
-            el.mask            = e.mask;
-            el.rwMask          = e.rwMask;
+            el.mask            = mask;
+            el.rwMask          = rwMask;
             std::memcpy(outPayload.data() + sizeof(hdr) + i * sizeof(el), &el, sizeof(el));
         }
     }

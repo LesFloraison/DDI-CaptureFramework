@@ -20,6 +20,37 @@ struct ScopedCtxLock {
     ~ScopedCtxLock() { LeaveCriticalSection(cs); }
 };
 
+bool IsCalledFromDxgiDll();
+void OnBeforeRealPresent(DeviceContext& dev, void* hSurfaceDrv,
+                         DXGI_DDI_FLIP_INTERVAL_TYPE flipInterval, UINT presentFlags);
+void OnAfterRealPresent(DeviceContext& dev);
+
+void InheritOpenedResourceDesc(ResourceRecord& opened, const ResourceRecord& peer) {
+    if (!opened.createdViaOpen || opened.tex2DDesc.Width != 0 || peer.tex2DDesc.Width == 0) {
+        return;
+    }
+    opened.dimension   = peer.dimension;
+    opened.format      = peer.format;
+    opened.usage       = D3D11_USAGE_DEFAULT;
+    opened.mipLevels   = peer.mipLevels;
+    opened.arraySize   = peer.arraySize;
+    opened.sampleDesc  = peer.sampleDesc;
+    opened.mipInfos    = peer.mipInfos;
+    opened.bufDesc     = peer.bufDesc;
+    opened.tex1DDesc   = peer.tex1DDesc;
+    opened.tex2DDesc   = peer.tex2DDesc;
+    opened.tex3DDesc   = peer.tex3DDesc;
+    opened.tex1DDesc.Usage = D3D11_USAGE_DEFAULT;
+    opened.tex1DDesc.CPUAccessFlags = 0;
+    opened.tex1DDesc.MiscFlags = 0;
+    opened.tex2DDesc.Usage = D3D11_USAGE_DEFAULT;
+    opened.tex2DDesc.CPUAccessFlags = 0;
+    opened.tex2DDesc.MiscFlags = 0;
+    opened.tex3DDesc.Usage = D3D11_USAGE_DEFAULT;
+    opened.tex3DDesc.CPUAccessFlags = 0;
+    opened.tex3DDesc.MiscFlags = 0;
+}
+
 inline D3D11PipelineStateSnapshot::ShaderState& GetStageState(D3D11PipelineStateSnapshot& st,
                                                               ShaderStageKind stage) {
     switch (stage) {
@@ -315,21 +346,21 @@ VOID APIENTRY Hook_OpenResource(D3D10DDI_HDEVICE hDev,
     dev->origFuncs.pfnOpenResource(hDev, pOpen, hRes, hRTRes);
     if (tls_inInternalDdiCall || !hRes.pDrvPrivate) return;
 
-    // Register a placeholder record so views/draws referencing a shared opened resource don't fail
+    // Register a placeholder record so views/copies referencing a shared opened resource work cleanly
     auto rec = std::make_shared<ResourceRecord>();
-    rec->id             = dev->AllocId();
-    rec->drvPrivate     = hRes.pDrvPrivate;
-    rec->dimension      = D3D10DDIRESOURCE_TEXTURE2D;
-    rec->createdViaOpen = true;
-    rec->hasContents    = true;
+    rec->id               = dev->AllocId();
+    rec->drvPrivate       = hRes.pDrvPrivate;
+    rec->dimension        = D3D10DDIRESOURCE_TEXTURE2D;
+    rec->mipLevels        = 1;
+    rec->arraySize        = 1;
+    rec->sampleDesc.Count = 1;
+    rec->createdViaOpen   = true;
+    rec->hasContents      = true;
 
     AcquireSRWLockExclusive(&dev->objLock);
     dev->resources[hRes.pDrvPrivate] = rec;
     dev->resourcesById[rec->id]      = rec;
     ReleaseSRWLockExclusive(&dev->objLock);
-
-    rd_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(), 3, "ddi11trace",
-                     "OpenResource id=%llu hRes=%p", static_cast<unsigned long long>(rec->id), hRes.pDrvPrivate);
 }
 
 VOID APIENTRY Hook_DestroyResource(D3D10DDI_HDEVICE hDev, D3D10DDI_HRESOURCE hRes) {
@@ -1755,6 +1786,22 @@ VOID APIENTRY Hook_SetScissorRects(D3D10DDI_HDEVICE hDev, UINT numRects, UINT cl
 
 void PrepareBeforeDraw(DeviceContext& dev) {
     dev.hasCommandsSincePresent = true;
+    // Detect if any currently bound RTV belongs to a SwapChain backbuffer candidate
+    if (!dev.swapCandidateWrittenSincePresent) {
+        AcquireSRWLockShared(&dev.objLock);
+        for (uint32_t i = 0; i < D3D11PipelineStateSnapshot::kNumRTVs; ++i) {
+            ResourceId rtvId = dev.liveState.om.renderTargets[i];
+            if (rtvId == kNullResourceId) continue;
+            auto it = dev.viewsById.find(rtvId);
+            if (it != dev.viewsById.end() && it->second && it->second->resource &&
+                it->second->resource->isSwapBufferCandidate) {
+                dev.lastSwapCandidate = it->second->resource;
+                dev.swapCandidateWrittenSincePresent = true;
+                break;
+            }
+        }
+        ReleaseSRWLockShared(&dev.objLock);
+    }
     dev.EnsureBoundInputLayoutResolved();
     if (dev.IsRecording()) {
         EnsureBoundWriteTargetsSnapshotted(dev, false);
@@ -1927,6 +1974,7 @@ VOID APIENTRY Hook_ClearRenderTargetView(D3D10DDI_HDEVICE hDev, D3D10DDI_HRENDER
         dev->hasCommandsSincePresent = true;
         if (rec && rec->resource && rec->resource->isSwapBufferCandidate) {
             dev->lastSwapCandidate = rec->resource;
+            dev->swapCandidateWrittenSincePresent = true;
         }
         if (dev->IsRecording() && rec) {
             EnsurePreWriteSnapshot(*dev, rec->resource);
@@ -2026,11 +2074,34 @@ VOID APIENTRY Hook_ResourceCopy(D3D10DDI_HDEVICE hDev, D3D10DDI_HRESOURCE hDst, 
     if (!tls_inInternalDdiCall) {
         auto dst = dev->FindResource(hDst.pDrvPrivate);
         auto src = dev->FindResource(hSrc.pDrvPrivate);
+
+        // Windows 11 MSHybrid FlipEx: dxgi.dll copies dGPU BIND_PRESENT backbuffer -> cross-adapter OpenResource
+        if (!dev->seenRealDxgiPresent && dst && src &&
+            dst->createdViaOpen && src->isSwapBufferCandidate && !src->createdViaOpen &&
+            IsCalledFromDxgiDll()) {
+            if (!dev->seenCrossAdapterCopyPresent) {
+                dev->seenCrossAdapterCopyPresent = true;
+                rd_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(), 2, "ddi11cap",
+                                 "MSHybrid cross-adapter Present detected via ResourceCopy (src=%llu -> dst=%llu)",
+                                 static_cast<unsigned long long>(src->id),
+                                 static_cast<unsigned long long>(dst->id));
+            }
+            OnBeforeRealPresent(*dev, src->drvPrivate, DXGI_DDI_FLIP_INTERVAL_ONE, 0);
+            dev->origFuncs.pfnResourceCopy(hDev, hDst, hSrc);
+            OnAfterRealPresent(*dev);
+            return;
+        }
+
         if (dst) dst->hasContents = true;
+        if (dst && src) {
+            InheritOpenedResourceDesc(*dst, *src);
+            InheritOpenedResourceDesc(*src, *dst);
+        }
         ScopedCtxLock lock(&dev->ctxLock);
         dev->hasCommandsSincePresent = true;
-        if (dst && dst->isSwapBufferCandidate) {
+        if (dst && dst->isSwapBufferCandidate && !dst->createdViaOpen) {
             dev->lastSwapCandidate = dst;
+            dev->swapCandidateWrittenSincePresent = true;
         }
         if (dev->IsRecording() && dst && src) {
             EnsurePreWriteSnapshot(*dev, dst);
@@ -2054,11 +2125,35 @@ VOID APIENTRY Hook_ResourceCopyRegion(D3D10DDI_HDEVICE hDev,
     if (!tls_inInternalDdiCall) {
         auto dst = dev->FindResource(hDst.pDrvPrivate);
         auto src = dev->FindResource(hSrc.pDrvPrivate);
+
+        // Windows 11 MSHybrid FlipEx: dxgi.dll copies dGPU BIND_PRESENT backbuffer -> cross-adapter OpenResource
+        if (!dev->seenRealDxgiPresent && dst && src &&
+            dst->createdViaOpen && src->isSwapBufferCandidate && !src->createdViaOpen &&
+            IsCalledFromDxgiDll()) {
+            if (!dev->seenCrossAdapterCopyPresent) {
+                dev->seenCrossAdapterCopyPresent = true;
+                rd_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(), 2, "ddi11cap",
+                                 "MSHybrid cross-adapter Present detected via ResourceCopyRegion (src=%llu -> dst=%llu)",
+                                 static_cast<unsigned long long>(src->id),
+                                 static_cast<unsigned long long>(dst->id));
+            }
+            OnBeforeRealPresent(*dev, src->drvPrivate, DXGI_DDI_FLIP_INTERVAL_ONE, 0);
+            dev->origFuncs.pfnResourceCopyRegion(hDev, hDst, dstSub, dstX, dstY, dstZ,
+                                                 hSrc, srcSub, pSrcBox, copyFlags);
+            OnAfterRealPresent(*dev);
+            return;
+        }
+
         if (dst) dst->hasContents = true;
+        if (dst && src) {
+            InheritOpenedResourceDesc(*dst, *src);
+            InheritOpenedResourceDesc(*src, *dst);
+        }
         ScopedCtxLock lock(&dev->ctxLock);
         dev->hasCommandsSincePresent = true;
-        if (dst && dst->isSwapBufferCandidate) {
+        if (dst && dst->isSwapBufferCandidate && !dst->createdViaOpen) {
             dev->lastSwapCandidate = dst;
+            dev->swapCandidateWrittenSincePresent = true;
         }
         if (dev->IsRecording() && dst && src) {
             EnsurePreWriteSnapshot(*dev, dst);
@@ -2124,6 +2219,7 @@ VOID APIENTRY Hook_ResourceResolveSubresource(D3D10DDI_HDEVICE hDev,
         dev->hasCommandsSincePresent = true;
         if (dst && dst->isSwapBufferCandidate) {
             dev->lastSwapCandidate = dst;
+            dev->swapCandidateWrittenSincePresent = true;
         }
         if (dev->IsRecording() && dst && src) {
             EnsurePreWriteSnapshot(*dev, dst);
@@ -2431,14 +2527,18 @@ void HandleUnmapCommon(DeviceContext& dev, PFND3D10DDI_RESOURCEUNMAP origUnmap,
                                           info.mapType, info.mapFlags,
                                           diffStart, diffEnd, dataPtr);
                 }
-            } else if (dev.IsRecording() && info.recordedMapChunk && info.mappedPtr && info.subresByteSize > 0) {
-                // Non-buffer (dynamic/staging texture) map: serialize mapped bytes directly before unmap
-                std::vector<uint8_t> texBuf(info.subresByteSize);
-                if (SafeMemcpy(texBuf.data(), info.mappedPtr, info.subresByteSize)) {
+            } else if (dev.IsRecording() && info.recordedMapChunk && res && info.mappedPtr && info.subresByteSize > 0) {
+                // Non-buffer (dynamic/staging texture) map: RenderDuck's MapIntercept::CopyToD3D
+                // expects tightly packed rows (app.RowPitch) and re-expands to replay d3d.RowPitch.
+                std::vector<uint8_t> tightBuf;
+                uint32_t tightRow = 0, tightSlice = 0;
+                if (PackUpdateSubresourceData(*res, info.subresource, nullptr,
+                                              info.mappedPtr, info.rowPitch, info.depthPitch,
+                                              tightBuf, tightRow, tightSlice) && !tightBuf.empty()) {
                     d3d11_rdc::WriteUnmap(dev.activeCap.cmdStream, dev.immediateContextId,
                                           info.resourceId, info.subresource,
                                           info.mapType, info.mapFlags,
-                                          0, info.subresByteSize, texBuf.data());
+                                          0, static_cast<uint32_t>(tightBuf.size()), tightBuf.data());
                 } else {
                     d3d11_rdc::WriteUnmap(dev.activeCap.cmdStream, dev.immediateContextId,
                                           info.resourceId, info.subresource,
@@ -2588,8 +2688,8 @@ bool IsCalledFromDxgiDll() {
         sDxgiBase.store(base, std::memory_order_release);
     }
 
-    void* frames[6] = {};
-    USHORT count = RtlCaptureStackBackTrace(0, 6, frames, nullptr);
+    void* frames[16] = {};
+    USHORT count = RtlCaptureStackBackTrace(0, 16, frames, nullptr);
     for (USHORT i = 0; i < count; ++i) {
         uintptr_t pc = reinterpret_cast<uintptr_t>(frames[i]);
         if (pc >= base && pc < end) {
@@ -2599,24 +2699,21 @@ bool IsCalledFromDxgiDll() {
     return false;
 }
 
-void OnBeforeRealPresent(DeviceContext& dev, void* hSurfaceDrv,
-                         DXGI_DDI_FLIP_INTERVAL_TYPE flipInterval, UINT presentFlags);
-void OnAfterRealPresent(DeviceContext& dev);
-
 BOOL APIENTRY Hook_Flush(D3D10DDI_HDEVICE hDev, UINT contextType, UINT flushFlags) {
     auto dev = DdiRegistry::Get().FindDevice(hDev.pDrvPrivate);
     if (!dev) return TRUE;
 
     bool isDxgiHybridPresent = false;
     void* hybridSurfDrv = nullptr;
-    if (!tls_inInternalDdiCall &&
-        !dev->seenRealDxgiPresent &&
-        (flushFlags & D3D11_1DDI_FLUSH_UNLESS_NO_COMMANDS) != 0 &&
-        IsCalledFromDxgiDll()) {
+    if (!tls_inInternalDdiCall && !dev->seenRealDxgiPresent && !dev->seenCrossAdapterCopyPresent) {
+        const bool fromDxgi = IsCalledFromDxgiDll();
         ScopedCtxLock lock(&dev->ctxLock);
-        if (dev->hasCommandsSincePresent || dev->IsRecording()) {
+        const bool swapFlushed =
+            ((flushFlags & D3D11_1DDI_FLUSH_UNLESS_NO_COMMANDS) != 0) &&
+            dev->swapCandidateWrittenSincePresent;
+        if ((fromDxgi && (dev->hasCommandsSincePresent || dev->IsRecording())) || swapFlushed) {
             isDxgiHybridPresent = true;
-            if (dev->lastSwapCandidate) {
+            if (dev->lastSwapCandidate && !dev->lastSwapCandidate->createdViaOpen) {
                 hybridSurfDrv = dev->lastSwapCandidate->drvPrivate;
             }
         }
@@ -2681,16 +2778,20 @@ VOID APIENTRY Hook_DestroyDevice(D3D10DDI_HDEVICE hDev) {
 void OnBeforeRealPresent(DeviceContext& dev, void* hSurfaceDrv,
                          DXGI_DDI_FLIP_INTERVAL_TYPE flipInterval, UINT presentFlags) {
     auto presRes = hSurfaceDrv ? dev.FindResource(hSurfaceDrv) : nullptr;
+    if (presRes && presRes->createdViaOpen && presRes->tex2DDesc.Width == 0) {
+        presRes = nullptr;
+    }
     {
         ScopedCtxLock lock(&dev.ctxLock);
-        if (!presRes && dev.lastSwapCandidate) {
+        if (!presRes && dev.lastSwapCandidate && !dev.lastSwapCandidate->createdViaOpen) {
             presRes = dev.lastSwapCandidate;
         }
-        if (presRes) {
+        if (presRes && !presRes->createdViaOpen) {
             presRes->isConfirmedSwapBuffer = true;
             dev.lastSwapCandidate = presRes;
         }
         dev.hasCommandsSincePresent = false;
+        dev.swapCandidateWrittenSincePresent = false;
 
         if (dev.captureState != rd_drv::CAP_RECORDING) {
             return;
@@ -2879,7 +2980,9 @@ HRESULT APIENTRY Hook_DxgiRotateResourceIdentities(DXGI_DDI_ARG_ROTATE_RESOURCE_
     for (UINT i = 0; i < pArgs->Resources && pArgs->pResources; ++i) {
         auto rec = dev->FindResource(reinterpret_cast<void*>(pArgs->pResources[i]));
         if (rec) {
-            rec->isSwapBufferCandidate = true;
+            if (!rec->createdViaOpen) {
+                rec->isSwapBufferCandidate = true;
+            }
             rec->hasContents = true;
         }
     }

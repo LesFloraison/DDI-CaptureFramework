@@ -26,18 +26,46 @@ void BuildSubresourcePayloads(const std::vector<SubresourceBytes>& src,
     }
 }
 
+bool NeedsTypelessPromotion(const ActiveFrameCapture& cap, const ResourceRecord& res) {
+    if (res.format == DXGI_FORMAT_UNKNOWN) return false;
+    const DXGI_FORMAT typeless = ddi_conv::ToTypelessFormat(res.format);
+    if (typeless == res.format) return false;
+
+    bool hasDifferentViewFmt = false;
+    for (const auto& v : cap.capturedViews) {
+        if (!v || v->resourceId != res.id) continue;
+        DXGI_FORMAT vFmt = DXGI_FORMAT_UNKNOWN;
+        switch (v->kind) {
+            case ViewKind::SRV: vFmt = v->usesV1Desc ? v->srvDesc1.Format : v->srvDesc.Format; break;
+            case ViewKind::RTV: vFmt = v->usesV1Desc ? v->rtvDesc1.Format : v->rtvDesc.Format; break;
+            case ViewKind::DSV: vFmt = v->dsvDesc.Format; break;
+            case ViewKind::UAV: vFmt = v->usesV1Desc ? v->uavDesc1.Format : v->uavDesc.Format; break;
+        }
+        if (vFmt == DXGI_FORMAT_UNKNOWN) {
+            // A view with UNKNOWN format requires a concrete texture format
+            return false;
+        }
+        if (vFmt != res.format) {
+            hasDifferentViewFmt = true;
+        }
+    }
+    return hasDifferentViewFmt;
+}
+
 void EmitResourceCreation(ByteStream& stream, DeviceContext& dev, const ResourceRecord& res) {
     if (res.id == dev.activeCap.presentSwapBufferId &&
         (res.dimension == D3D10DDIRESOURCE_TEXTURE2D || res.dimension == D3D10DDIRESOURCE_TEXTURECUBE)) {
         D3D11_TEXTURE2D_DESC bbDesc = res.tex2DDesc;
-        // Ensure swapchain backbuffer is replayable as RTV + SRV
+        // Ensure swapchain backbuffer is replayable as RTV + SRV with no shared/GDI flags
         bbDesc.BindFlags |= D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
         bbDesc.Usage = D3D11_USAGE_DEFAULT;
         bbDesc.CPUAccessFlags = 0;
+        bbDesc.MiscFlags = 0;
         d3d11_rdc::WriteCreateSwapBuffer(stream, 0, res.id, bbDesc);
-        d3d11_rdc::WriteSetResourceName(stream, res.id, "SwapChain Backbuffer");
         return;
     }
+
+    const bool promoteTypeless = NeedsTypelessPromotion(dev.activeCap, res);
 
     switch (res.dimension) {
         case D3D10DDIRESOURCE_BUFFER:
@@ -81,7 +109,9 @@ void EmitResourceCreation(ByteStream& stream, DeviceContext& dev, const Resource
                 BuildSubresourcePayloads(res.immutableTexSubresources, payloads);
                 pInit = &payloads;
             }
-            d3d11_rdc::WriteCreateTexture1D(stream, res.tex1DDesc, res.id, pInit);
+            D3D11_TEXTURE1D_DESC desc = res.tex1DDesc;
+            if (promoteTypeless) desc.Format = ddi_conv::ToTypelessFormat(desc.Format);
+            d3d11_rdc::WriteCreateTexture1D(stream, desc, res.id, pInit);
             break;
         }
 
@@ -95,7 +125,9 @@ void EmitResourceCreation(ByteStream& stream, DeviceContext& dev, const Resource
                 BuildSubresourcePayloads(res.immutableTexSubresources, payloads);
                 pInit = &payloads;
             }
-            d3d11_rdc::WriteCreateTexture2D(stream, res.tex2DDesc, res.id, pInit);
+            D3D11_TEXTURE2D_DESC desc = res.tex2DDesc;
+            if (promoteTypeless) desc.Format = ddi_conv::ToTypelessFormat(desc.Format);
+            d3d11_rdc::WriteCreateTexture2D(stream, desc, res.id, pInit);
             break;
         }
 
@@ -108,7 +140,9 @@ void EmitResourceCreation(ByteStream& stream, DeviceContext& dev, const Resource
                 BuildSubresourcePayloads(res.immutableTexSubresources, payloads);
                 pInit = &payloads;
             }
-            d3d11_rdc::WriteCreateTexture3D(stream, res.tex3DDesc, res.id, pInit);
+            D3D11_TEXTURE3D_DESC desc = res.tex3DDesc;
+            if (promoteTypeless) desc.Format = ddi_conv::ToTypelessFormat(desc.Format);
+            d3d11_rdc::WriteCreateTexture3D(stream, desc, res.id, pInit);
             break;
         }
 
