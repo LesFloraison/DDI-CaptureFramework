@@ -59,9 +59,12 @@ int main(int argc, char** argv) {
 
     const char* rdcPath = argv[1];
     const char* savePngPath = nullptr;
-    for (int i = 2; i + 1 < argc; ++i) {
-        if (std::strcmp(argv[i], "--save-png") == 0) {
-            savePngPath = argv[i + 1];
+    bool apiValidation = false;
+    for (int i = 2; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--save-png") == 0 && i + 1 < argc) {
+            savePngPath = argv[++i];
+        } else if (std::strcmp(argv[i], "--validate") == 0) {
+            apiValidation = true;
         }
     }
 
@@ -90,6 +93,7 @@ int main(int argc, char** argv) {
                 rdcPath, cap->DriverName().c_str(), static_cast<int>(cap->LocalReplaySupport()));
 
     ReplayOptions opts;
+    opts.apiValidation = apiValidation;
     rdcpair<ResultDetails, IReplayController*> replayPair = cap->OpenCapture(opts, nullptr);
     ResultDetails replayRes = replayPair.first;
     IReplayController* ctrl = replayPair.second;
@@ -97,6 +101,11 @@ int main(int argc, char** argv) {
     if (!replayRes.OK() || !ctrl) {
         std::printf("[FAIL] OpenCapture (GPU replay) failed (code=%d): %s\n",
                     static_cast<int>(replayRes.code), (replayRes.internal_msg ? replayRes.internal_msg->c_str() : ""));
+        rdcstr logText;
+        RIDERDUCK_GetLogFileContents(0, logText);
+        if (!logText.empty()) {
+            std::printf("--- RenderDuck Replay Log ---\n%s\n-----------------------------\n", logText.c_str());
+        }
         cap->Shutdown();
         RIDERDUCK_ShutdownReplay();
         return 4;

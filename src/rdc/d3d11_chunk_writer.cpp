@@ -454,7 +454,7 @@ void SerBlendDesc(ByteStream& s, const D3D11_BLEND_DESC& el) {
         s.Write<uint32_t>(rt.SrcBlendAlpha);
         s.Write<uint32_t>(rt.DestBlendAlpha);
         s.Write<uint32_t>(rt.BlendOpAlpha);
-        s.Write<uint8_t>(rt.RenderTargetWriteMask);
+        s.Write<uint32_t>(rt.RenderTargetWriteMask);
     }
 }
 
@@ -473,7 +473,7 @@ void SerBlendDesc1(ByteStream& s, const D3D11_BLEND_DESC1& el) {
         s.Write<uint32_t>(rt.DestBlendAlpha);
         s.Write<uint32_t>(rt.BlendOpAlpha);
         s.Write<uint32_t>(rt.LogicOp);
-        s.Write<uint8_t>(rt.RenderTargetWriteMask);
+        s.Write<uint32_t>(rt.RenderTargetWriteMask);
     }
 }
 
