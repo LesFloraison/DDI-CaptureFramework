@@ -44,12 +44,15 @@ add_executable(proxy_load_test
 )
 target_link_libraries(proxy_load_test PRIVATE advapi32)
 
-# --- M2 Core (WDK-independent): DXBC recovery + RDC v1.2 / D3D11 v0x14 writer ---
+# --- M2 Core (WDK-independent): DXBC recovery + RDC v1.2 / D3D11 v0x14 writer + LZ4 ---
+set_source_files_properties(third_party/lz4/lz4.c PROPERTIES COMPILE_OPTIONS "/W0")
 add_library(rd_core_static STATIC
+    third_party/lz4/lz4.c
     src/capture/dxbc_recover.cpp
     src/rdc/rdc_writer.cpp
     src/rdc/d3d11_chunk_writer.cpp
 )
+target_include_directories(rd_core_static PRIVATE "${CMAKE_SOURCE_DIR}/third_party/lz4")
 target_link_libraries(rd_core_static PRIVATE d3d11 dxgi)
 
 add_executable(test_dxbc_recover
@@ -67,6 +70,16 @@ add_executable(sample_triangle
     tests/d3d11_samples/sample_triangle.cpp
 )
 target_link_libraries(sample_triangle PRIVATE d3d11 dxgi d3dcompiler user32)
+
+add_executable(sample_advanced
+    tests/d3d11_samples/sample_advanced.cpp
+)
+target_link_libraries(sample_advanced PRIVATE d3d11 dxgi d3dcompiler user32)
+
+add_executable(sample_hot_trigger
+    tests/d3d11_samples/sample_hot_trigger.cpp
+)
+target_link_libraries(sample_hot_trigger PRIVATE d3d11 dxgi d3dcompiler user32)
 
 # --- Headless RenderDuck GPU Replay Verifier (links against RenderDuck/x64/Release/riderduck.lib) ---
 set(RENDERDUCK_DIR "${CMAKE_SOURCE_DIR}/RenderDuck")

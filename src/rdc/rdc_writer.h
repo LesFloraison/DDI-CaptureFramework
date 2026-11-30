@@ -184,13 +184,15 @@ public:
     };
 
     // Writes a complete .rdc file to disk with the given FrameCapture chunk stream.
-    // Supports uncompressed (SectionFlags::NoFlags) now; LZ4 compression will be plugged in M3.
+    // Supports LZ4 streaming compression (SectionFlags::LZ4Compressed, 1 MiB blocks)
+    // matching RenderDoc / RenderDuck's lz4io.cpp exactly.
     static bool WriteD3D11CaptureFile(const std::wstring& filePath,
                                       const uint8_t* frameCaptureData,
                                       size_t frameCaptureSize,
                                       uint64_t timeBase = 0,
                                       double timeFreq = 1.0,
-                                      const Thumbnail* thumb = nullptr);
+                                      const Thumbnail* thumb = nullptr,
+                                      bool compressLz4 = true);
 };
 
 // DXGI format size/pitch helpers matching RenderDoc's dxgi_common.cpp

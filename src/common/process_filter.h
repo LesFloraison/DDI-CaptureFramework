@@ -90,6 +90,7 @@ inline bool IsWildcardSkippedProcess(const wchar_t* exeLower) {
         L"qrenderdoc.exe",
         L"renderdoccmd.exe",
         L"rd_ctl.exe",
+        L"rdc_verify.exe",
         L"taskmgr.exe",
         L"perfmon.exe",
         L"mmc.exe",

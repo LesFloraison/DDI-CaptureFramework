@@ -1,9 +1,12 @@
 #include "rdc/rdc_writer.h"
 
+#include "lz4.h"
+
 #include <windows.h>
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 
 namespace rd {
 namespace {
@@ -84,6 +87,59 @@ bool WriteAllToFile(HANDLE hFile, const void* data, size_t size) {
     return true;
 }
 
+bool CompressLz4Stream(const uint8_t* src, size_t srcSize, std::vector<uint8_t>& outCompressed) {
+    constexpr size_t kLz4BlockSize = 1024u * 1024u;
+    const int maxCompSize = LZ4_COMPRESSBOUND(static_cast<int>(kLz4BlockSize));
+
+    std::vector<uint8_t> page0(kLz4BlockSize);
+    std::vector<uint8_t> page1(kLz4BlockSize);
+    std::vector<uint8_t> compBuf(static_cast<size_t>(maxCompSize));
+
+    LZ4_stream_t* lz4Stream = LZ4_createStream();
+    if (!lz4Stream) {
+        return false;
+    }
+
+    outCompressed.clear();
+    outCompressed.reserve(srcSize / 2 + 64);
+
+    size_t offset = 0;
+    bool ok = true;
+    do {
+        const size_t chunkLen = std::min(kLz4BlockSize, srcSize - offset);
+        if (chunkLen > 0) {
+            std::memcpy(page0.data(), src + offset, chunkLen);
+        }
+
+        const int32_t compSize = LZ4_compress_fast_continue(
+            lz4Stream,
+            reinterpret_cast<const char*>(page0.data()),
+            reinterpret_cast<char*>(compBuf.data()),
+            static_cast<int>(chunkLen),
+            maxCompSize,
+            20);
+        if (compSize < 0) {
+            ok = false;
+            break;
+        }
+
+        const size_t prevOut = outCompressed.size();
+        outCompressed.resize(prevOut + sizeof(int32_t) + static_cast<size_t>(compSize));
+        std::memcpy(outCompressed.data() + prevOut, &compSize, sizeof(int32_t));
+        if (compSize > 0) {
+            std::memcpy(outCompressed.data() + prevOut + sizeof(int32_t),
+                        compBuf.data(), static_cast<size_t>(compSize));
+        }
+
+        // Swap pages so previous uncompressed block stays intact for LZ4 dictionary history
+        page0.swap(page1);
+        offset += chunkLen;
+    } while (offset < srcSize);
+
+    LZ4_freeStream(lz4Stream);
+    return ok;
+}
+
 } // namespace
 
 ScopedRdcChunk::ScopedRdcChunk(ByteStream& stream, uint32_t chunkId,
@@ -146,9 +202,23 @@ bool RdcFileWriter::WriteD3D11CaptureFile(const std::wstring& filePath,
                                           size_t frameCaptureSize,
                                           uint64_t timeBase,
                                           double timeFreq,
-                                          const Thumbnail* thumb) {
+                                          const Thumbnail* thumb,
+                                          bool compressLz4) {
     if (filePath.empty() || (!frameCaptureData && frameCaptureSize > 0)) {
         return false;
+    }
+
+    std::vector<uint8_t> compressedData;
+    const uint8_t* payloadPtr = frameCaptureData;
+    size_t payloadLen = frameCaptureSize;
+    uint32_t secFlags = kRdcSectionFlag_NoFlags;
+
+    if (compressLz4 && frameCaptureSize > 0) {
+        if (CompressLz4Stream(frameCaptureData, frameCaptureSize, compressedData)) {
+            payloadPtr = compressedData.data();
+            payloadLen = compressedData.size();
+            secFlags   = kRdcSectionFlag_LZ4Compressed;
+        }
     }
 
     HANDLE hFile = CreateFileW(filePath.c_str(), GENERIC_WRITE, 0, nullptr,
@@ -195,10 +265,10 @@ bool RdcFileWriter::WriteD3D11CaptureFile(const std::wstring& filePath,
     RdcBinarySectionHeader secHdr = {};
     secHdr.isASCII            = 0;
     secHdr.sectionType        = kRdcSection_FrameCapture;
-    secHdr.compressedLength   = static_cast<uint64_t>(frameCaptureSize);
+    secHdr.compressedLength   = static_cast<uint64_t>(payloadLen);
     secHdr.uncompressedLength = static_cast<uint64_t>(frameCaptureSize);
     secHdr.sectionVersion     = kD3D11SectionVer;
-    secHdr.sectionFlags       = kRdcSectionFlag_NoFlags;
+    secHdr.sectionFlags       = secFlags;
     secHdr.sectionNameLength  = kSectionNameLen;
 
     bool ok = true;
@@ -212,8 +282,8 @@ bool RdcFileWriter::WriteD3D11CaptureFile(const std::wstring& filePath,
     ok = ok && WriteAllToFile(hFile, &tb, sizeof(tb));
     ok = ok && WriteAllToFile(hFile, &secHdr, sizeof(secHdr));
     ok = ok && WriteAllToFile(hFile, kSectionName, kSectionNameLen);
-    if (ok && frameCaptureSize > 0) {
-        ok = WriteAllToFile(hFile, frameCaptureData, frameCaptureSize);
+    if (ok && payloadLen > 0) {
+        ok = WriteAllToFile(hFile, payloadPtr, payloadLen);
     }
 
     CloseHandle(hFile);
