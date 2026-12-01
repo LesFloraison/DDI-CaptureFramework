@@ -6,8 +6,9 @@
 
 namespace rd {
 
-// Assembles the complete RenderDuck v1.44 D3D11 .rdc capture stream from dev.activeCap
-// and writes it (LZ4-compressed) to outFilePath.
-bool AssembleAndWriteRdcCapture(DeviceContext& dev, const std::wstring& outFilePath);
+// Assembles the complete RenderDuck v1.44 D3D11 .rdc chunk stream from dev.activeCap
+// and streams it out-of-process to rd_ctl.exe via Local\RdDrvDataRing_v1.
+// Returns the saved .rdc file path in outSavedPath on success.
+bool AssembleAndStreamRdcCapture(DeviceContext& dev, std::wstring& outSavedPath);
 
 } // namespace rd

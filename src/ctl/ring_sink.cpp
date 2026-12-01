@@ -1,0 +1,324 @@
+#include "ctl/ring_sink.h"
+
+#include "rdc/rdc_writer.h"
+
+#include <sddl.h>
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+namespace rd_ctl {
+namespace {
+
+bool IsPidAlive(DWORD pid) {
+    if (pid == 0) return false;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) {
+        return GetLastError() == ERROR_ACCESS_DENIED;
+    }
+    DWORD exitCode = 0;
+    bool alive = (GetExitCodeProcess(h, &exitCode) && exitCode == STILL_ACTIVE);
+    CloseHandle(h);
+    return alive;
+}
+
+void EnsureDirectoryTree(const std::wstring& dir) {
+    if (dir.empty()) return;
+    std::wstring cur;
+    cur.reserve(dir.size());
+    for (size_t i = 0; i < dir.size(); ++i) {
+        wchar_t c = dir[i];
+        cur.push_back(c);
+        if ((c == L'\\' || c == L'/') && cur.size() > 3) {
+            CreateDirectoryW(cur.c_str(), nullptr);
+        }
+    }
+    CreateDirectoryW(cur.c_str(), nullptr);
+}
+
+bool CreatePermissiveSecAttrs(PSECURITY_DESCRIPTOR& outSD, SECURITY_ATTRIBUTES& outSA) {
+    outSD = nullptr;
+    outSA = {};
+    outSA.nLength = sizeof(outSA);
+    outSA.bInheritHandle = FALSE;
+    // Permissive DACL + Low Integrity SACL so Low/Medium/High integrity processes can access
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"D:(A;;GA;;;AU)(A;;GA;;;WD)S:(ML;;NW;;;LW)", SDDL_REVISION_1, &outSD, nullptr)) {
+        outSA.lpSecurityDescriptor = outSD;
+        return true;
+    }
+    return false;
+}
+
+} // namespace
+
+CaptureRingSink::~CaptureRingSink() {
+    Stop();
+}
+
+bool CaptureRingSink::Start(const rd_drv::RdDrvSharedControl* ctl) {
+    if (!ctl) return false;
+    Stop();
+
+    ctl_ = ctl;
+    InterlockedExchange(&stopRequested_, 0);
+
+    PSECURITY_DESCRIPTOR pSD = nullptr;
+    SECURITY_ATTRIBUTES sa = {};
+    const bool hasSa = CreatePermissiveSecAttrs(pSD, sa);
+    LPSECURITY_ATTRIBUTES pSa = hasSa ? &sa : nullptr;
+
+    const DWORD sizeHi = static_cast<DWORD>(rd_drv::kDataRingTotalBytes >> 32);
+    const DWORD sizeLo = static_cast<DWORD>(rd_drv::kDataRingTotalBytes & 0xFFFFFFFFULL);
+    hMap_ = CreateFileMappingW(INVALID_HANDLE_VALUE, pSa, PAGE_READWRITE,
+                               sizeHi, sizeLo, rd_drv::kDataRingMemName);
+    if (hMap_) {
+        hDataEvent_  = CreateEventW(pSa, FALSE, FALSE, rd_drv::kDataRingDataEventName);
+        hSpaceEvent_ = CreateEventW(pSa, FALSE, FALSE, rd_drv::kDataRingSpaceEventName);
+    }
+
+    if (pSD) LocalFree(pSD);
+
+    if (!hMap_ || !hDataEvent_ || !hSpaceEvent_) {
+        Stop();
+        return false;
+    }
+
+    base_ = static_cast<uint8_t*>(
+        MapViewOfFile(hMap_, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0,
+                      static_cast<SIZE_T>(rd_drv::kDataRingTotalBytes)));
+    if (!base_) {
+        Stop();
+        return false;
+    }
+
+    hdr_ = reinterpret_cast<rd_drv::RdDrvDataRingHeader*>(base_);
+    dataBase_ = base_ + rd_drv::kDataRingHeaderSize;
+
+    ZeroMemory(hdr_, sizeof(*hdr_));
+    hdr_->magic      = rd_drv::kDataRingMagic;
+    hdr_->version    = rd_drv::kDataRingVersion;
+    hdr_->headerSize = rd_drv::kDataRingHeaderSize;
+    hdr_->capacity   = rd_drv::kDataRingCapacity;
+    hdr_->sessionState = rd_drv::RING_IDLE;
+    InterlockedExchange64(&hdr_->daemonAliveTickMs, static_cast<LONG64>(GetTickCount64()));
+
+    hThread_ = CreateThread(nullptr, 0, WorkerThreadProc, this, 0, nullptr);
+    if (!hThread_) {
+        Stop();
+        return false;
+    }
+
+    return true;
+}
+
+void CaptureRingSink::Stop() {
+    InterlockedExchange(&stopRequested_, 1);
+    if (hDataEvent_) {
+        SetEvent(hDataEvent_);
+    }
+    if (hThread_) {
+        WaitForSingleObject(hThread_, 5000);
+        CloseHandle(hThread_);
+        hThread_ = nullptr;
+    }
+    if (hdr_) {
+        InterlockedExchange64(&hdr_->daemonAliveTickMs, 0);
+    }
+    if (base_) {
+        UnmapViewOfFile(base_);
+        base_ = nullptr;
+    }
+    hdr_ = nullptr;
+    dataBase_ = nullptr;
+    if (hSpaceEvent_) {
+        CloseHandle(hSpaceEvent_);
+        hSpaceEvent_ = nullptr;
+    }
+    if (hDataEvent_) {
+        CloseHandle(hDataEvent_);
+        hDataEvent_ = nullptr;
+    }
+    if (hMap_) {
+        CloseHandle(hMap_);
+        hMap_ = nullptr;
+    }
+}
+
+DWORD WINAPI CaptureRingSink::WorkerThreadProc(LPVOID param) {
+    auto* self = static_cast<CaptureRingSink*>(param);
+    if (self) {
+        self->RunLoop();
+    }
+    return 0;
+}
+
+std::wstring CaptureRingSink::BuildOutputFilePath(DWORD pid,
+                                                  uint32_t frameNumber,
+                                                  const wchar_t* exeName) const {
+    std::wstring dir = L"D:\\AGYrepo\\renderduck_drv\\captures";
+    if (ctl_ && ctl_->captureDir[0] != L'\0') {
+        dir = ctl_->captureDir;
+    }
+    EnsureDirectoryTree(dir);
+
+    std::wstring exe = (exeName && exeName[0] != L'\0') ? exeName : L"d3d11_app";
+    if (exe.size() > 4 && _wcsicmp(exe.c_str() + exe.size() - 4, L".exe") == 0) {
+        exe.resize(exe.size() - 4);
+    }
+    if (exe.empty()) {
+        exe = L"d3d11_app";
+    }
+
+    SYSTEMTIME st = {};
+    GetLocalTime(&st);
+
+    wchar_t fileName[256] = {};
+    _snwprintf_s(fileName, _countof(fileName), _TRUNCATE,
+                 L"%s_pid%lu_f%u_%04u%02u%02u_%02u%02u%02u.rdc",
+                 exe.c_str(),
+                 pid,
+                 frameNumber,
+                 st.wYear, st.wMonth, st.wDay,
+                 st.wHour, st.wMinute, st.wSecond);
+
+    if (!dir.empty() && dir.back() != L'\\' && dir.back() != L'/') {
+        dir.push_back(L'\\');
+    }
+    return dir + fileName;
+}
+
+void CaptureRingSink::ProcessOneSession() {
+    const DWORD pid         = static_cast<DWORD>(InterlockedCompareExchange(&hdr_->activePid, 0, 0));
+    const uint32_t frameNum = hdr_->frameNumber;
+    const uint64_t timeBase = hdr_->timeBase;
+    const double   timeFreq = hdr_->timeFreq;
+    wchar_t exeCopy[rd_drv::kMaxExeNameLen] = {};
+    wcsncpy_s(exeCopy, rd_drv::kMaxExeNameLen, hdr_->exeName, _TRUNCATE);
+
+    const std::wstring outPath = BuildOutputFilePath(pid, frameNum, exeCopy);
+    const ULONGLONG tStartMs = GetTickCount64();
+
+    rd::RdcStreamingWriter writer;
+    if (!writer.Begin(outPath, timeBase, timeFreq, nullptr, true)) {
+        fprintf(stderr, "[sink] Failed to open output RDC '%ls' (err=%lu)\n",
+                outPath.c_str(), GetLastError());
+        fflush(stderr);
+        InterlockedExchange(&hdr_->sessionState, rd_drv::RING_DONE_ERR);
+        SetEvent(hSpaceEvent_);
+        return;
+    }
+
+    bool writeOk = true;
+    bool aborted = false;
+    bool producerDead = false;
+
+    while (InterlockedCompareExchange(&stopRequested_, 0, 0) == 0) {
+        InterlockedExchange64(&hdr_->daemonAliveTickMs, static_cast<LONG64>(GetTickCount64()));
+
+        const LONG state  = InterlockedCompareExchange(&hdr_->sessionState, 0, 0);
+        const LONG64 wPos = InterlockedCompareExchange64(&hdr_->writePos, 0, 0);
+        const LONG64 rPos = InterlockedCompareExchange64(&hdr_->readPos, 0, 0);
+
+        if (state == rd_drv::RING_ABORT) {
+            aborted = true;
+            break;
+        }
+
+        if (wPos > rPos) {
+            // Drain up to 4 MiB per step so SpaceAvail signals frequently
+            const uint64_t pending = static_cast<uint64_t>(wPos - rPos);
+            const size_t step = static_cast<size_t>(std::min<uint64_t>(pending, 4u * 1024u * 1024u));
+            const size_t ringOff = static_cast<size_t>(static_cast<uint64_t>(rPos) & rd_drv::kDataRingMask);
+            const size_t firstPart = std::min(step, static_cast<size_t>(rd_drv::kDataRingCapacity) - ringOff);
+            const size_t secondPart = step - firstPart;
+
+            MemoryBarrier();
+            if (!writer.Write(dataBase_ + ringOff, firstPart) ||
+                (secondPart > 0 && !writer.Write(dataBase_, secondPart))) {
+                writeOk = false;
+                break;
+            }
+
+            InterlockedExchange64(&hdr_->readPos, rPos + static_cast<LONG64>(step));
+            SetEvent(hSpaceEvent_);
+            continue;
+        }
+
+        if (state == rd_drv::RING_EOF) {
+            break;
+        }
+
+        if (pid != 0 && !IsPidAlive(pid)) {
+            producerDead = true;
+            break;
+        }
+
+        WaitForSingleObject(hDataEvent_, 50);
+    }
+
+    if (InterlockedCompareExchange(&stopRequested_, 0, 0) != 0) {
+        aborted = true;
+    }
+
+    if (writeOk && !aborted && !producerDead && writer.Finish()) {
+        wcsncpy_s(hdr_->outFilePath, rd_drv::kMaxPathLen, outPath.c_str(), _TRUNCATE);
+        MemoryBarrier();
+        InterlockedExchange(&hdr_->sessionState, rd_drv::RING_DONE_OK);
+        SetEvent(hSpaceEvent_);
+
+        const ULONGLONG elapsedMs = GetTickCount64() - tStartMs;
+        printf("[sink] Saved '%ls' (raw=%llu bytes, lz4=%llu bytes, %llu ms)\n",
+               outPath.c_str(),
+               static_cast<unsigned long long>(writer.UncompressedBytes()),
+               static_cast<unsigned long long>(writer.CompressedBytes()),
+               static_cast<unsigned long long>(elapsedMs));
+        fflush(stdout);
+    } else {
+        writer.Abort();
+        if (producerDead) {
+            InterlockedExchange(&hdr_->sessionState, rd_drv::RING_IDLE);
+            InterlockedExchange(&hdr_->activePid, 0);
+        } else {
+            InterlockedExchange(&hdr_->sessionState, rd_drv::RING_DONE_ERR);
+        }
+        SetEvent(hSpaceEvent_);
+        fprintf(stderr, "[sink] Aborted capture for pid=%lu (%s)\n",
+                pid, producerDead ? "producer exited" : (aborted ? "aborted" : "write error"));
+        fflush(stderr);
+    }
+}
+
+void CaptureRingSink::RunLoop() {
+    while (InterlockedCompareExchange(&stopRequested_, 0, 0) == 0) {
+        InterlockedExchange64(&hdr_->daemonAliveTickMs, static_cast<LONG64>(GetTickCount64()));
+
+        const LONG state = InterlockedCompareExchange(&hdr_->sessionState, 0, 0);
+        if (state == rd_drv::RING_ACTIVE || state == rd_drv::RING_EOF) {
+            ProcessOneSession();
+            continue;
+        }
+
+        if (state == rd_drv::RING_DONE_OK || state == rd_drv::RING_DONE_ERR || state == rd_drv::RING_ABORT) {
+            const LONG pid = InterlockedCompareExchange(&hdr_->activePid, 0, 0);
+            if (pid == 0 || !IsPidAlive(static_cast<DWORD>(pid))) {
+                InterlockedExchange(&hdr_->sessionState, rd_drv::RING_IDLE);
+                InterlockedExchange(&hdr_->activePid, 0);
+            } else {
+                WaitForSingleObject(hDataEvent_, 20);
+            }
+            continue;
+        }
+
+        // RING_IDLE: check for stale owner PID
+        const LONG pid = InterlockedCompareExchange(&hdr_->activePid, 0, 0);
+        if (pid != 0 && !IsPidAlive(static_cast<DWORD>(pid))) {
+            InterlockedExchange(&hdr_->activePid, 0);
+        }
+
+        WaitForSingleObject(hDataEvent_, 50);
+    }
+}
+
+} // namespace rd_ctl

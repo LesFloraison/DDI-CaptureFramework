@@ -28,9 +28,6 @@ public:
     std::wstring GetExeName();
     LONG GetLogLevel();
 
-    // Builds an output .rdc file path under captureDir: <exe>_pid<PID>_frame<N>_<ts>.rdc
-    std::wstring BuildCaptureFilePath(uint64_t frameNumber);
-
 private:
     CaptureIpcClient() = default;
     ~CaptureIpcClient();

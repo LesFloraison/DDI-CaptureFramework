@@ -2810,8 +2810,8 @@ void OnBeforeRealPresent(DeviceContext& dev, void* hSurfaceDrv,
         dev.captureState = rd_drv::CAP_FLUSHING;
         CaptureIpcClient::Get().SetCaptureState(rd_drv::CAP_FLUSHING);
 
-        const std::wstring outPath = CaptureIpcClient::Get().BuildCaptureFilePath(dev.activeCap.frameNumber);
-        const bool ok = AssembleAndWriteRdcCapture(dev, outPath);
+        std::wstring outPath;
+        const bool ok = AssembleAndStreamRdcCapture(dev, outPath);
 
         dev.activeCap.Reset(0, 0);
         dev.captureState = rd_drv::CAP_IDLE;

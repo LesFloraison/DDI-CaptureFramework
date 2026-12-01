@@ -9,7 +9,7 @@ if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "renderduck_drv v1 supports x64 builds only.")
 endif()
 
-# Static CRT (/MT) so proxy/capture DLLs have zero vcruntime140.dll dependency inside arbitrary processes
+# Static CRT (/MT) so nvldumdx.dll has zero vcruntime140.dll dependency inside arbitrary processes
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 # Place all binaries directly under build/<Config>/
@@ -24,46 +24,52 @@ add_link_options(/GUARD:CF)
 
 include_directories("${CMAKE_SOURCE_DIR}/src")
 
-# --- M1: Ultra-thin passthrough proxy DLL (zero WDK dependency) ---
-add_library(nvldumdx_proxy SHARED
-    src/proxy/dllmain.cpp
-    src/proxy/proxy_exports.cpp
-    src/proxy/nvldumdx_proxy.def
+# --- Core Chunk & DXBC Library (zero LZ4 / zero disk I/O / zero d3d11 runtime imports) ---
+add_library(rd_chunks_static STATIC
+    src/capture/dxbc_recover.cpp
+    src/rdc/rdc_stream.cpp
+    src/rdc/d3d11_chunk_writer.cpp
 )
-target_link_libraries(nvldumdx_proxy PRIVATE advapi32)
 
-# --- M1: CLI Controller & Hotkey Daemon ---
+# --- Out-of-process RDC LZ4 Streaming I/O Library (linked ONLY into rd_ctl & offline tests) ---
+set_source_files_properties(third_party/lz4/lz4.c PROPERTIES COMPILE_OPTIONS "/W0")
+add_library(rd_rdc_io_static STATIC
+    third_party/lz4/lz4.c
+    src/rdc/rdc_writer.cpp
+)
+target_include_directories(rd_rdc_io_static PRIVATE "${CMAKE_SOURCE_DIR}/third_party/lz4")
+target_link_libraries(rd_rdc_io_static PUBLIC rd_chunks_static)
+
+# --- Out-of-Process Controller, Hotkey Daemon & LZ4/RDC Ring Sink ---
 add_executable(rd_ctl
     src/ctl/rd_ctl.cpp
+    src/ctl/ring_sink.cpp
 )
-target_link_libraries(rd_ctl PRIVATE advapi32 user32)
+target_link_libraries(rd_ctl PRIVATE rd_rdc_io_static advapi32 user32)
 
-# --- M1: Offline Proxy Load Smoke Test ---
+# --- Offline Single-UMD Load & Zero-Extra-DLL Smoke Test ---
 add_executable(proxy_load_test
     tests/proxy_load_test/proxy_load_test.cpp
 )
 target_link_libraries(proxy_load_test PRIVATE advapi32)
 
-# --- M2 Core (WDK-independent): DXBC recovery + RDC v1.2 / D3D11 v0x14 writer + LZ4 ---
-set_source_files_properties(third_party/lz4/lz4.c PROPERTIES COMPILE_OPTIONS "/W0")
-add_library(rd_core_static STATIC
-    third_party/lz4/lz4.c
-    src/capture/dxbc_recover.cpp
-    src/rdc/rdc_writer.cpp
-    src/rdc/d3d11_chunk_writer.cpp
-)
-target_include_directories(rd_core_static PRIVATE "${CMAKE_SOURCE_DIR}/third_party/lz4")
-target_link_libraries(rd_core_static PRIVATE d3d11 dxgi)
-
+# --- Unit Tests ---
 add_executable(test_dxbc_recover
     tests/unit/test_dxbc_recover.cpp
 )
-target_link_libraries(test_dxbc_recover PRIVATE rd_core_static d3d11 d3dcompiler)
+target_link_libraries(test_dxbc_recover PRIVATE rd_chunks_static d3d11 d3dcompiler)
 
 add_executable(test_rdc_writer
     tests/unit/test_rdc_writer.cpp
 )
-target_link_libraries(test_rdc_writer PRIVATE rd_core_static d3d11 d3dcompiler)
+target_link_libraries(test_rdc_writer PRIVATE rd_rdc_io_static d3d11 d3dcompiler)
+
+add_executable(test_ring_stream
+    tests/unit/test_ring_stream.cpp
+    src/capture/ring_client.cpp
+    src/ctl/ring_sink.cpp
+)
+target_link_libraries(test_ring_stream PRIVATE rd_rdc_io_static advapi32)
 
 # --- D3D11 Sample Apps (run on NVIDIA dGPU via NvOptimusEnablement + DXGI enum) ---
 add_executable(sample_triangle
@@ -94,7 +100,7 @@ if(EXISTS "${RENDERDUCK_DIR}/x64/Release/riderduck.lib")
     target_compile_options(rdc_verify PRIVATE /W3)
 endif()
 
-# --- Auto-detect official Windows 11 WDK (d3d10umddi.h) for M2/M3 ddi11_capture.dll ---
+# --- Auto-detect official Windows 11 WDK (d3d10umddi.h) for fused single nvldumdx.dll ---
 file(GLOB WDK_D3D10UMDDI_CANDIDATES
     "C:/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0/um/d3d10umddi.h"
     "C:/Program Files (x86)/Windows Kits/10/Include/*/um/d3d10umddi.h"
@@ -107,22 +113,29 @@ if(WDK_D3D10UMDDI_CANDIDATES)
     message(STATUS "Found official WDK d3d10umddi.h at: ${WDK_D3D10UMDDI_HEADER}")
     set(HAVE_WDK_D3D10UMDDI TRUE)
 
-    # --- M2/M3: Pure Driver-Native D3D11 DDI Capture Engine (ddi11_capture.dll) ---
-    add_library(ddi11_capture SHARED
-        src/capture/capture_entry.cpp
+    # Statically compiled DDI11 capture engine (zero separate ddi11_capture.dll)
+    add_library(ddi11_capture_static STATIC
         src/capture/ipc_client.cpp
+        src/capture/ring_client.cpp
         src/capture/ddi11_adapter.cpp
         src/capture/ddi11_state.cpp
         src/capture/ddi11_initstate.cpp
         src/capture/ddi11_frame_builder.cpp
         src/capture/ddi11_device_hooks.cpp
-        src/capture/ddi11_capture.def
     )
-    target_include_directories(ddi11_capture PRIVATE
+    target_include_directories(ddi11_capture_static PUBLIC
         "${WDK_UM_INCLUDE_DIR}"
         "${WDK_VER_DIR}/shared"
     )
-    target_link_libraries(ddi11_capture PRIVATE rd_core_static advapi32)
+    target_link_libraries(ddi11_capture_static PUBLIC rd_chunks_static)
+
+    # Single fused drop-in nvldumdx.dll (direct nvwgf2umx.dll loader + static DDI11 capture)
+    add_library(nvldumdx SHARED
+        src/proxy/dllmain.cpp
+        src/proxy/proxy_exports.cpp
+        src/proxy/nvldumdx.def
+    )
+    target_link_libraries(nvldumdx PRIVATE ddi11_capture_static advapi32)
 else()
     message(STATUS "WDK d3d10umddi.h not yet installed; building WDK-independent targets only.")
     set(HAVE_WDK_D3D10UMDDI FALSE)

@@ -1,6 +1,7 @@
 #include "capture/ddi11_frame_builder.h"
 
 #include "capture/ipc_client.h"
+#include "capture/ring_client.h"
 #include "common/logging.h"
 #include "rdc/d3d11_chunk_writer.h"
 #include "rdc/rdc_writer.h"
@@ -237,9 +238,24 @@ void EmitInputLayoutCreation(ByteStream& stream, InputLayoutRecord& layout) {
                                       layout.id);
 }
 
+bool FlushScratch(RingStreamClient& ring, ByteStream& scratch, uint64_t& totalStreamed) {
+    if (scratch.Empty()) {
+        return true;
+    }
+    scratch.AlignTo(kRdcChunkAlignment);
+    const size_t bytes = scratch.Size();
+    if (!ring.WriteBytes(scratch.Data(), bytes)) {
+        return false;
+    }
+    totalStreamed += bytes;
+    scratch.Clear();
+    return true;
+}
+
 } // namespace
 
-bool AssembleAndWriteRdcCapture(DeviceContext& dev, const std::wstring& outFilePath) {
+bool AssembleAndStreamRdcCapture(DeviceContext& dev, std::wstring& outSavedPath) {
+    outSavedPath.clear();
     auto& cap = dev.activeCap;
 
     // Make sure any referenced InputLayout that still wasn't paired tries matching captured VSs first
@@ -255,50 +271,83 @@ bool AssembleAndWriteRdcCapture(DeviceContext& dev, const std::wstring& outFileP
         }
     }
 
-    // Estimate capacity generously to avoid reallocations
-    ByteStream stream(cap.cmdStream.Size() + 256 * 1024);
+    LARGE_INTEGER freq = {};
+    QueryPerformanceFrequency(&freq);
+    const double timeFreq = (freq.QuadPart > 0) ? (static_cast<double>(freq.QuadPart) / 1000.0) : 1.0;
+
+    RingStreamClient& ring = RingStreamClient::Get();
+    const std::wstring exeName = CaptureIpcClient::Get().GetExeName();
+    if (!ring.BeginSession(cap.frameNumber, cap.startQpc, timeFreq, exeName.c_str())) {
+        rd_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(), 1, "ddi11cap",
+                         "RingStreamClient::BeginSession failed (is rd_ctl daemon running?)");
+        return false;
+    }
+
+    ByteStream scratch(256 * 1024);
+    uint64_t totalStreamed = 0;
+
+    auto failAbort = [&]() -> bool {
+        ring.AbortSession();
+        rd_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(), 1, "ddi11cap",
+                         "Streamed RDC capture aborted (sent=%llu bytes)",
+                         static_cast<unsigned long long>(totalStreamed));
+        return false;
+    };
 
     // 1. DriverInit
-    d3d11_rdc::WriteDriverInit(stream, dev.initParams);
+    d3d11_rdc::WriteDriverInit(scratch, dev.initParams);
+    if (!FlushScratch(ring, scratch, totalStreamed)) return failAbort();
 
     // 2. DeviceInitialisation
-    d3d11_rdc::WriteDeviceInitialisation(stream, dev.immediateContextId);
+    d3d11_rdc::WriteDeviceInitialisation(scratch, dev.immediateContextId);
+    if (!FlushScratch(ring, scratch, totalStreamed)) return failAbort();
 
     // 3. Referenced Resource Creation Chunks (strict dependency order:
     //    Resources -> Shaders -> Views -> InputLayouts -> States -> Queries)
     for (const auto& res : cap.capturedResources) {
-        if (res) EmitResourceCreation(stream, dev, *res);
+        if (!res) continue;
+        EmitResourceCreation(scratch, dev, *res);
+        if (!FlushScratch(ring, scratch, totalStreamed)) return failAbort();
     }
     for (const auto& sh : cap.capturedShaders) {
-        if (sh) EmitShaderCreation(stream, *sh);
+        if (!sh) continue;
+        EmitShaderCreation(scratch, *sh);
+        if (!FlushScratch(ring, scratch, totalStreamed)) return failAbort();
     }
     for (const auto& v : cap.capturedViews) {
-        if (v) EmitViewCreation(stream, *v);
+        if (!v) continue;
+        EmitViewCreation(scratch, *v);
+        if (!FlushScratch(ring, scratch, totalStreamed)) return failAbort();
     }
     for (auto& il : cap.capturedInputLayouts) {
-        if (il) EmitInputLayoutCreation(stream, *il);
+        if (!il) continue;
+        EmitInputLayoutCreation(scratch, *il);
+        if (!FlushScratch(ring, scratch, totalStreamed)) return failAbort();
     }
     for (const auto& bs : cap.capturedBlendStates) {
         if (!bs) continue;
-        if (bs->usesV1) d3d11_rdc::WriteCreateBlendState1(stream, bs->desc1, bs->id);
-        else            d3d11_rdc::WriteCreateBlendState(stream, bs->desc, bs->id);
+        if (bs->usesV1) d3d11_rdc::WriteCreateBlendState1(scratch, bs->desc1, bs->id);
+        else            d3d11_rdc::WriteCreateBlendState(scratch, bs->desc, bs->id);
     }
+    if (!FlushScratch(ring, scratch, totalStreamed)) return failAbort();
+
     for (const auto& ds : cap.capturedDepthStates) {
-        if (ds) d3d11_rdc::WriteCreateDepthStencilState(stream, ds->desc, ds->id);
+        if (ds) d3d11_rdc::WriteCreateDepthStencilState(scratch, ds->desc, ds->id);
     }
     for (const auto& rs : cap.capturedRastStates) {
         if (!rs) continue;
-        if (rs->usesV2) d3d11_rdc::WriteCreateRasterizerState2(stream, rs->desc2, rs->id);
-        else            d3d11_rdc::WriteCreateRasterizerState(stream, rs->desc, rs->id);
+        if (rs->usesV2) d3d11_rdc::WriteCreateRasterizerState2(scratch, rs->desc2, rs->id);
+        else            d3d11_rdc::WriteCreateRasterizerState(scratch, rs->desc, rs->id);
     }
     for (const auto& sm : cap.capturedSamplers) {
-        if (sm) d3d11_rdc::WriteCreateSamplerState(stream, sm->desc, sm->id);
+        if (sm) d3d11_rdc::WriteCreateSamplerState(scratch, sm->desc, sm->id);
     }
     for (const auto& q : cap.capturedQueries) {
         if (!q) continue;
-        if (q->isPredicate) d3d11_rdc::WriteCreatePredicate(stream, q->desc, q->id);
-        else                d3d11_rdc::WriteCreateQuery(stream, q->desc, q->id);
+        if (q->isPredicate) d3d11_rdc::WriteCreatePredicate(scratch, q->desc, q->id);
+        else                d3d11_rdc::WriteCreateQuery(scratch, q->desc, q->id);
     }
+    if (!FlushScratch(ring, scratch, totalStreamed)) return failAbort();
 
     // 4. InitialContents Chunks (Textures & UAV Counters; Buffers embed data directly in CreateBuffer!)
     std::vector<InitialContentsNeededEntry> initNeeded;
@@ -314,64 +363,62 @@ bool AssembleAndWriteRdcCapture(DeviceContext& dev, const std::wstring& outFileP
             BuildSubresourcePayloads(it->second.texSubresources, payloads);
 
             if (res->dimension == D3D10DDIRESOURCE_TEXTURE1D) {
-                d3d11_rdc::WriteInitialStateTexture1D(stream, res->id, payloads);
+                d3d11_rdc::WriteInitialStateTexture1D(scratch, res->id, payloads);
                 initNeeded.push_back({ res->id, true });
             } else if (res->dimension == D3D10DDIRESOURCE_TEXTURE2D ||
                        res->dimension == D3D10DDIRESOURCE_TEXTURECUBE) {
-                d3d11_rdc::WriteInitialStateTexture2D(stream, res->id, payloads);
+                d3d11_rdc::WriteInitialStateTexture2D(scratch, res->id, payloads);
                 initNeeded.push_back({ res->id, true });
             } else if (res->dimension == D3D10DDIRESOURCE_TEXTURE3D) {
-                d3d11_rdc::WriteInitialStateTexture3D(stream, res->id, payloads);
+                d3d11_rdc::WriteInitialStateTexture3D(scratch, res->id, payloads);
                 initNeeded.push_back({ res->id, true });
             }
+            if (!FlushScratch(ring, scratch, totalStreamed)) return failAbort();
         } else if (res->id == cap.presentSwapBufferId) {
             initNeeded.push_back({ res->id, false });
         }
     }
 
     for (const auto& kv : cap.initialUavCounters) {
-        d3d11_rdc::WriteInitialStateUAV(stream, kv.first, kv.second);
+        d3d11_rdc::WriteInitialStateUAV(scratch, kv.first, kv.second);
         initNeeded.push_back({ kv.first, true });
+        if (!FlushScratch(ring, scratch, totalStreamed)) return failAbort();
     }
 
     // 5. InitialContentsList
-    d3d11_rdc::WriteInitialContentsList(stream, initNeeded);
+    d3d11_rdc::WriteInitialContentsList(scratch, initNeeded);
 
     // 6. CaptureScope
-    d3d11_rdc::WriteCaptureScope(stream, cap.frameNumber);
+    d3d11_rdc::WriteCaptureScope(scratch, cap.frameNumber);
 
     // 7. CaptureBegin (Initial Pipeline State)
-    d3d11_rdc::WriteCaptureBegin(stream, cap.startState);
+    d3d11_rdc::WriteCaptureBegin(scratch, cap.startState);
+    if (!FlushScratch(ring, scratch, totalStreamed)) return failAbort();
 
-    // 8. Recorded Frame Command Stream
+    // 8. Recorded Frame Command Stream (stream directly without copying into a giant buffer)
     if (!cap.cmdStream.Empty()) {
-        stream.AppendAligned(cap.cmdStream);
+        cap.cmdStream.AlignTo(kRdcChunkAlignment);
+        const size_t cmdBytes = cap.cmdStream.Size();
+        if (!ring.WriteBytes(cap.cmdStream.Data(), cmdBytes)) {
+            return failAbort();
+        }
+        totalStreamed += cmdBytes;
     }
 
     // 9. SwapchainPresent + CaptureEnd
-    d3d11_rdc::WriteSwapchainPresent(stream, dev.immediateContextId,
+    d3d11_rdc::WriteSwapchainPresent(scratch, dev.immediateContextId,
                                      cap.presentSyncInterval, cap.presentFlags);
-    d3d11_rdc::WriteCaptureEnd(stream, dev.immediateContextId);
+    d3d11_rdc::WriteCaptureEnd(scratch, dev.immediateContextId);
+    if (!FlushScratch(ring, scratch, totalStreamed)) return failAbort();
 
-    // 10. Write LZ4-compressed .rdc file to disk
-    LARGE_INTEGER freq = {};
-    QueryPerformanceFrequency(&freq);
-    const double timeFreq = (freq.QuadPart > 0) ? (static_cast<double>(freq.QuadPart) / 1000.0) : 1.0;
-
-    bool ok = RdcFileWriter::WriteD3D11CaptureFile(
-        outFilePath,
-        stream.Data(),
-        stream.Size(),
-        cap.startQpc,
-        timeFreq,
-        nullptr,
-        true);
+    // 10. Commit out-of-process LZ4 compression & .rdc write on rd_ctl.exe
+    const bool ok = ring.EndSession(outSavedPath);
 
     rd_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(), ok ? 2 : 1, "ddi11cap",
-                     "%s RDC '%ls' (uncompressed=%zu bytes, resources=%zu, views=%zu, shaders=%zu, initStates=%zu)",
-                     ok ? "Wrote" : "FAILED writing",
-                     outFilePath.c_str(),
-                     stream.Size(),
+                     "%s RDC '%ls' via ring offload (uncompressed=%llu bytes, resources=%zu, views=%zu, shaders=%zu, initStates=%zu)",
+                     ok ? "Streamed" : "FAILED streaming",
+                     outSavedPath.c_str(),
+                     static_cast<unsigned long long>(totalStreamed),
                      cap.capturedResources.size(),
                      cap.capturedViews.size(),
                      cap.capturedShaders.size(),

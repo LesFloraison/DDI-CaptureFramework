@@ -7,6 +7,7 @@
 #include <vector>
 #include "common/ipc_protocol.h"
 #include "common/process_filter.h"
+#include "ctl/ring_sink.h"
 
 namespace {
 
@@ -212,10 +213,18 @@ int wmain(int argc, wchar_t** argv) {
         }
 
         CreateDirectoryW(sh.ctl->captureDir, nullptr);
+
+        rd_ctl::CaptureRingSink ringSink;
+        if (!ringSink.Start(sh.ctl)) {
+            fprintf(stderr, "Failed to start shared-memory capture ring sink (err=%lu)\n", GetLastError());
+            return 1;
+        }
+
         SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
 
         PrintStatus(sh.ctl);
-        printf("Daemon running. Press F12 in any attached DX11 window to trigger capture, or Ctrl+C to exit.\n");
+        printf("Daemon running (ring offload active: %ls, 32 MiB).\n", rd_drv::kDataRingMemName);
+        printf("Press F12 in any attached DX11 window to trigger capture, or Ctrl+C to exit.\n");
         fflush(stdout);
 
         bool wasDown = false;
@@ -233,6 +242,7 @@ int wmain(int argc, wchar_t** argv) {
             Sleep(25);
         }
 
+        ringSink.Stop();
         printf("Daemon stopped.\n");
         return 0;
     }

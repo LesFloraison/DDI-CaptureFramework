@@ -9,7 +9,7 @@ $ErrorActionPreference = "Stop"
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($ProxyDllPath)) {
-    $ProxyDllPath = Join-Path $RepoRoot "build\Release\nvldumdx_proxy.dll"
+    $ProxyDllPath = Join-Path $RepoRoot "build\Release\nvldumdx.dll"
 }
 $ProxyDllPath = [System.IO.Path]::GetFullPath($ProxyDllPath)
 

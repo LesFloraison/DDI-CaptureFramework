@@ -222,7 +222,7 @@ RawDxbcScanResult ScanForDxbcHeaderSEH(const uint32_t* pCode, uintptr_t scanFloo
         const uint32_t* cursor = partPtr;
 
         // Scan backwards in 4-byte steps for 'DXBC'
-        while (reinterpret_cast<uintptr_t>(cursor) >= scanFloor + sizeof(DxbcFileHeader)) {
+        while (reinterpret_cast<uintptr_t>(cursor) >= scanFloor + sizeof(uint32_t)) {
             --cursor;
             if (*cursor != kFourCC_DXBC) {
                 continue;
@@ -597,12 +597,22 @@ bool RecoverFullDxbcFromPCode(const uint32_t* pCode, std::vector<uint8_t>& outDx
     uintptr_t scanFloor = (pCodeAddr > kMaxScanBack) ? (pCodeAddr - kMaxScanBack) : 0;
 
     MEMORY_BASIC_INFORMATION mbi = {};
-    if (VirtualQuery(pCode, &mbi, sizeof(mbi)) == sizeof(mbi) &&
-        mbi.State == MEM_COMMIT) {
-        const uintptr_t regionBase = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
-        if (regionBase > scanFloor) {
-            scanFloor = regionBase;
+    uintptr_t curAddr = pCodeAddr;
+    while (curAddr > scanFloor &&
+           VirtualQuery(reinterpret_cast<const void*>(curAddr), &mbi, sizeof(mbi)) == sizeof(mbi)) {
+        if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) {
+            // Do not scan below an uncommitted or inaccessible region
+            const uintptr_t regionEnd = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+            if (regionEnd > scanFloor) {
+                scanFloor = regionEnd;
+            }
+            break;
         }
+        const uintptr_t regionBase = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+        if (regionBase <= scanFloor) {
+            break;
+        }
+        curAddr = regionBase - 1;
     }
 
     RawDxbcScanResult scan = ScanForDxbcHeaderSEH(pCode, scanFloor);

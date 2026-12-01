@@ -195,6 +195,47 @@ public:
                                       bool compressLz4 = true);
 };
 
+// Incremental out-of-process streaming RDC v1.2 writer with 1 MiB ping-pong LZ4 compression.
+class RdcStreamingWriter {
+public:
+    RdcStreamingWriter() = default;
+    ~RdcStreamingWriter();
+
+    RdcStreamingWriter(const RdcStreamingWriter&) = delete;
+    RdcStreamingWriter& operator=(const RdcStreamingWriter&) = delete;
+
+    bool Begin(const std::wstring& filePath,
+               uint64_t timeBase = 0,
+               double timeFreq = 1.0,
+               const RdcFileWriter::Thumbnail* thumb = nullptr,
+               bool compressLz4 = true);
+
+    bool Write(const uint8_t* data, size_t size);
+    bool Finish();
+    void Abort();
+
+    uint64_t UncompressedBytes() const { return uncompressedBytes_; }
+    uint64_t CompressedBytes() const { return compressedBytes_; }
+    const std::wstring& FilePath() const { return filePath_; }
+
+private:
+    bool FlushBlock(size_t blockLen);
+    void CleanupHandles();
+
+    std::wstring         filePath_;
+    void*                hFile_             = nullptr; // HANDLE
+    void*                lz4Stream_         = nullptr; // LZ4_stream_t*
+    bool                 compressLz4_       = true;
+    bool                 active_            = false;
+    uint64_t             secHeaderOffset_   = 0;
+    uint64_t             uncompressedBytes_ = 0;
+    uint64_t             compressedBytes_   = 0;
+    std::vector<uint8_t> page0_;
+    std::vector<uint8_t> page1_;
+    std::vector<uint8_t> compBuf_;
+    size_t               pageFill_          = 0;
+};
+
 // DXGI format size/pitch helpers matching RenderDoc's dxgi_common.cpp
 bool     IsDxgiBlockFormat(DXGI_FORMAT fmt);
 bool     IsDxgiYuvPlanarFormat(DXGI_FORMAT fmt);

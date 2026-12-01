@@ -2,53 +2,73 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cwchar>
+
+#include "capture/ddi11_adapter.h"
 #include "common/ipc_protocol.h"
-#include "common/process_filter.h"
 #include "common/logging.h"
+#include "common/process_filter.h"
 
 HMODULE g_hProxyModule = nullptr;
 
 namespace {
 
-using PFN_OpenAdapter                = HRESULT (WINAPI*)(void*);
-using PFN_OpenAdapter10              = HRESULT (WINAPI*)(void*);
-using PFN_OpenAdapter10_2            = HRESULT (WINAPI*)(void*);
-using PFN_OpenAdapter12              = HRESULT (WINAPI*)(void*);
-using PFN_QueryOglResource           = BOOL    (WINAPI*)(void*);
-using PFN_NVAPI_Thunk                = HRESULT (WINAPI*)(uint64_t, uint32_t, void*, size_t);
-using PFN_NVDEV_Thunk                = void*   (__cdecl*)(uint32_t);
-using PFN_NVENCODEAPI_Thunk          = HRESULT (WINAPI*)(uint64_t, uint32_t, void*, size_t);
-using PFN_useCFGModules              = bool    (__cdecl*)();
-using PFN_GetNvCameraUsageMode       = uint32_t(__cdecl*)();
-using PFN_getNvldumdHeapFunctionTable = void*  (__cdecl*)();
+using PFN_OpenAdapter       = HRESULT (WINAPI*)(void*);
+using PFN_OpenAdapter10     = HRESULT (WINAPI*)(void*);
+using PFN_OpenAdapter10_2   = HRESULT (WINAPI*)(void*);
+using PFN_OpenAdapter12     = HRESULT (WINAPI*)(void*);
+using PFN_QueryOglResource  = BOOL    (WINAPI*)(void*);
+using PFN_NVAPI_Thunk       = HRESULT (WINAPI*)(uint64_t, uint32_t, void*, size_t);
+using PFN_NVDEV_Thunk       = void*   (__cdecl*)(uint32_t);
+using PFN_NVENCODEAPI_Thunk = HRESULT (WINAPI*)(uint64_t, uint32_t, void*, size_t);
 
-// Companion capture engine entrypoint (ddi11_capture.dll, loaded lazily ONLY for matched processes)
-using PFN_CaptureOnOpenAdapter10_2 = HRESULT (__cdecl*)(void* pOpenAdapterArgs, HMODULE hOrigNvldumd);
-
-struct OrigNvldumdProcs {
-    HMODULE                         hOrig                       = nullptr;
-    PFN_OpenAdapter                 OpenAdapter                 = nullptr;
-    PFN_OpenAdapter10               OpenAdapter10               = nullptr;
-    PFN_OpenAdapter10_2             OpenAdapter10_2             = nullptr;
-    PFN_OpenAdapter12               OpenAdapter12               = nullptr;
-    PFN_QueryOglResource            QueryOglResource            = nullptr;
-    PFN_NVAPI_Thunk                 NVAPI_Thunk                 = nullptr;
-    PFN_NVDEV_Thunk                 NVDEV_Thunk                 = nullptr;
-    PFN_NVENCODEAPI_Thunk           NVENCODEAPI_Thunk           = nullptr;
-    PFN_useCFGModules               useCFGModules               = nullptr;
-    PFN_GetNvCameraUsageMode        GetNvCameraUsageMode        = nullptr;
-    PFN_getNvldumdHeapFunctionTable getNvldumdHeapFunctionTable = nullptr;
+struct Dx1xDriverProcs {
+    HMODULE               hMod              = nullptr;
+    PFN_OpenAdapter10     OpenAdapter10     = nullptr;
+    PFN_OpenAdapter10_2   OpenAdapter10_2   = nullptr;
+    PFN_OpenAdapter12     OpenAdapter12     = nullptr;
+    PFN_NVAPI_Thunk       NVAPI_Thunk       = nullptr;
+    PFN_NVDEV_Thunk       NVDEV_Thunk       = nullptr;
+    PFN_NVENCODEAPI_Thunk NVENCODEAPI_Thunk = nullptr;
 };
 
-INIT_ONCE g_origInitOnce = INIT_ONCE_STATIC_INIT;
-OrigNvldumdProcs g_orig = {};
+struct Dx9DriverProcs {
+    HMODULE              hMod             = nullptr;
+    PFN_OpenAdapter      OpenAdapter      = nullptr;
+    PFN_QueryOglResource QueryOglResource = nullptr;
+};
 
-INIT_ONCE g_capInitOnce = INIT_ONCE_STATIC_INIT;
-HMODULE g_hCaptureDll = nullptr;
-PFN_CaptureOnOpenAdapter10_2 g_pfnCaptureOnOpenAdapter10_2 = nullptr;
+INIT_ONCE       g_dirInitOnce  = INIT_ONCE_STATIC_INIT;
+wchar_t         g_driverDir[MAX_PATH] = {};
+bool            g_driverDirReady = false;
 
-// Thread-local recursion guard so capture engine internal calls never re-enter proxy capture attach
+INIT_ONCE       g_dx1xInitOnce = INIT_ONCE_STATIC_INIT;
+Dx1xDriverProcs g_dx1x = {};
+
+INIT_ONCE       g_dx9InitOnce  = INIT_ONCE_STATIC_INIT;
+Dx9DriverProcs  g_dx9 = {};
+
+// Thread-local recursion guard so capture engine internal calls never re-enter attach
 thread_local bool tls_inOpenAdapter10_2 = false;
+
+// Static 5-slot stub heap function table matching R617 Release nvldumdx.dll layout
+struct NvldumdHeapFunctionTable {
+    void* (*fn0)();
+    void  (*fn1)();
+    void  (*fn2)();
+    void  (*fn3)();
+    void  (*fn4)();
+};
+
+void* __cdecl HeapStubRetZero() { return nullptr; }
+void  __cdecl HeapStubNoop() {}
+
+const NvldumdHeapFunctionTable g_heapStubTable = {
+    &HeapStubRetZero,
+    &HeapStubNoop,
+    &HeapStubNoop,
+    &HeapStubNoop,
+    &HeapStubNoop,
+};
 
 bool GetProxyDirectory(wchar_t* outDir, size_t outCap) {
     if (!g_hProxyModule || !outDir || outCap == 0) return false;
@@ -62,7 +82,25 @@ bool GetProxyDirectory(wchar_t* outDir, size_t outCap) {
     return true;
 }
 
-bool ReadOrigPathFromCompanionFile(wchar_t* outPath, size_t outCap) {
+bool StripFileNameInPlace(wchar_t* path) {
+    if (!path) return false;
+    wchar_t* lastSlash = wcsrchr(path, L'\\');
+    if (!lastSlash) lastSlash = wcsrchr(path, L'/');
+    if (!lastSlash) return false;
+    *lastSlash = L'\0';
+    return path[0] != L'\0';
+}
+
+bool ValidateDriverStoreDir(const wchar_t* dir) {
+    if (!dir || dir[0] == L'\0') return false;
+    wchar_t probe[MAX_PATH] = {};
+    if (_snwprintf_s(probe, MAX_PATH, _TRUNCATE, L"%s\\nvwgf2umx.dll", dir) < 0) {
+        return false;
+    }
+    return GetFileAttributesW(probe) != INVALID_FILE_ATTRIBUTES;
+}
+
+bool ReadDriverDirFromCompanionFile(wchar_t* outDir, size_t outCap) {
     wchar_t dir[MAX_PATH] = {};
     if (!GetProxyDirectory(dir, MAX_PATH)) return false;
 
@@ -97,17 +135,29 @@ bool ReadOrigPathFromCompanionFile(wchar_t* outPath, size_t outCap) {
     }
     if (bytesRead == 0) return false;
 
+    wchar_t buf[MAX_PATH] = {};
     int wlen = MultiByteToWideChar(CP_UTF8, 0, start, static_cast<int>(bytesRead),
-                                   outPath, static_cast<int>(outCap - 1));
+                                   buf, MAX_PATH - 1);
     if (wlen <= 0) return false;
-    outPath[wlen] = L'\0';
-    return GetFileAttributesW(outPath) != INVALID_FILE_ATTRIBUTES;
+    buf[wlen] = L'\0';
+
+    if (!ValidateDriverStoreDir(buf)) {
+        if (!StripFileNameInPlace(buf) || !ValidateDriverStoreDir(buf)) {
+            return false;
+        }
+    }
+
+    wcsncpy_s(outDir, outCap, buf, _TRUNCATE);
+    return true;
 }
 
 // Self-healing fallback: read untouched Slot[0] (DX9) of the NVIDIA adapter's UserModeDriverName
-bool ReadOrigPathFromRegistrySlot0(wchar_t* outPath, size_t outCap) {
+bool ReadDriverDirFromRegistrySlot0(wchar_t* outDir, size_t outCap) {
     static constexpr const wchar_t* kClassKey =
         L"SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}";
+
+    wchar_t selfDir[MAX_PATH] = {};
+    GetProxyDirectory(selfDir, MAX_PATH);
 
     HKEY hClass = nullptr;
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, kClassKey, 0, KEY_READ, &hClass) != ERROR_SUCCESS) {
@@ -137,10 +187,10 @@ bool ReadOrigPathFromRegistrySlot0(wchar_t* outPath, size_t outCap) {
             if (RegQueryValueExW(hSub, L"UserModeDriverName", nullptr, &type,
                                  reinterpret_cast<LPBYTE>(multi), &multiBytes) == ERROR_SUCCESS &&
                 type == REG_MULTI_SZ && multi[0] != L'\0') {
-                // Slot 0 is the first null-terminated string (DX9), untouched by our proxy
-                if (wcsstr(multi, L"nvldumdx_proxy") == nullptr &&
-                    GetFileAttributesW(multi) != INVALID_FILE_ATTRIBUTES) {
-                    wcsncpy_s(outPath, outCap, multi, _TRUNCATE);
+                if (StripFileNameInPlace(multi) &&
+                    (selfDir[0] == L'\0' || _wcsicmp(multi, selfDir) != 0) &&
+                    ValidateDriverStoreDir(multi)) {
+                    wcsncpy_s(outDir, outCap, multi, _TRUNCATE);
                     found = true;
                 }
             }
@@ -152,41 +202,73 @@ bool ReadOrigPathFromRegistrySlot0(wchar_t* outPath, size_t outCap) {
     return found;
 }
 
-BOOL CALLBACK InitOrigNvldumdCallback(PINIT_ONCE, PVOID, PVOID*) {
-    wchar_t origPath[MAX_PATH] = {};
-    bool ok = ReadOrigPathFromCompanionFile(origPath, MAX_PATH);
-    if (!ok) {
-        ok = ReadOrigPathFromRegistrySlot0(origPath, MAX_PATH);
+BOOL CALLBACK InitDriverDirCallback(PINIT_ONCE, PVOID, PVOID*) {
+    if (ReadDriverDirFromCompanionFile(g_driverDir, MAX_PATH) ||
+        ReadDriverDirFromRegistrySlot0(g_driverDir, MAX_PATH)) {
+        g_driverDirReady = true;
+        return TRUE;
     }
-    if (!ok) {
-        rd_drv::DebugLog(1, 1, "nvproxy", "Failed to locate original DriverStore nvldumdx.dll");
+    rd_drv::DebugLog(1, 1, "nvldumd", "Failed to locate DriverStore directory for nvwgf2umx.dll");
+    return FALSE;
+}
+
+bool EnsureDriverDir() {
+    InitOnceExecuteOnce(&g_dirInitOnce, InitDriverDirCallback, nullptr, nullptr);
+    return g_driverDirReady;
+}
+
+BOOL CALLBACK InitDx1xCallback(PINIT_ONCE, PVOID, PVOID*) {
+    if (!EnsureDriverDir()) return FALSE;
+
+    wchar_t dllPath[MAX_PATH] = {};
+    if (_snwprintf_s(dllPath, MAX_PATH, _TRUNCATE, L"%s\\nvwgf2umx.dll", g_driverDir) < 0) {
         return FALSE;
     }
 
-    HMODULE hOrig = LoadLibraryExW(origPath, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-    if (!hOrig) {
-        rd_drv::DebugLog(1, 1, "nvproxy", "LoadLibraryExW failed for original nvldumdx.dll (err=%lu)", GetLastError());
+    HMODULE hMod = LoadLibraryExW(dllPath, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (!hMod) {
+        rd_drv::DebugLog(1, 1, "nvldumd", "LoadLibraryExW failed for nvwgf2umx.dll (err=%lu)", GetLastError());
         return FALSE;
     }
 
-    g_orig.hOrig             = hOrig;
-    g_orig.OpenAdapter       = reinterpret_cast<PFN_OpenAdapter>(GetProcAddress(hOrig, "OpenAdapter"));
-    g_orig.OpenAdapter10     = reinterpret_cast<PFN_OpenAdapter10>(GetProcAddress(hOrig, "OpenAdapter10"));
-    g_orig.OpenAdapter10_2   = reinterpret_cast<PFN_OpenAdapter10_2>(GetProcAddress(hOrig, "OpenAdapter10_2"));
-    g_orig.OpenAdapter12     = reinterpret_cast<PFN_OpenAdapter12>(GetProcAddress(hOrig, "OpenAdapter12"));
-    g_orig.QueryOglResource  = reinterpret_cast<PFN_QueryOglResource>(GetProcAddress(hOrig, "QueryOglResource"));
-    g_orig.NVAPI_Thunk       = reinterpret_cast<PFN_NVAPI_Thunk>(GetProcAddress(hOrig, "NVAPI_Thunk"));
-    g_orig.NVDEV_Thunk       = reinterpret_cast<PFN_NVDEV_Thunk>(GetProcAddress(hOrig, "NVDEV_Thunk"));
-    g_orig.NVENCODEAPI_Thunk           = reinterpret_cast<PFN_NVENCODEAPI_Thunk>(GetProcAddress(hOrig, "NVENCODEAPI_Thunk"));
-    g_orig.useCFGModules               = reinterpret_cast<PFN_useCFGModules>(GetProcAddress(hOrig, "useCFGModules"));
-    g_orig.GetNvCameraUsageMode        = reinterpret_cast<PFN_GetNvCameraUsageMode>(GetProcAddress(hOrig, "GetNvCameraUsageMode"));
-    g_orig.getNvldumdHeapFunctionTable = reinterpret_cast<PFN_getNvldumdHeapFunctionTable>(GetProcAddress(hOrig, "getNvldumdHeapFunctionTable"));
+    g_dx1x.hMod              = hMod;
+    g_dx1x.OpenAdapter10     = reinterpret_cast<PFN_OpenAdapter10>(GetProcAddress(hMod, "OpenAdapter10"));
+    g_dx1x.OpenAdapter10_2   = reinterpret_cast<PFN_OpenAdapter10_2>(GetProcAddress(hMod, "OpenAdapter10_2"));
+    g_dx1x.OpenAdapter12     = reinterpret_cast<PFN_OpenAdapter12>(GetProcAddress(hMod, "OpenAdapter12"));
+    g_dx1x.NVAPI_Thunk       = reinterpret_cast<PFN_NVAPI_Thunk>(GetProcAddress(hMod, "NVAPI_Thunk"));
+    g_dx1x.NVDEV_Thunk       = reinterpret_cast<PFN_NVDEV_Thunk>(GetProcAddress(hMod, "NVDEV_Thunk"));
+    g_dx1x.NVENCODEAPI_Thunk = reinterpret_cast<PFN_NVENCODEAPI_Thunk>(GetProcAddress(hMod, "NVENCODEAPI_Thunk"));
     return TRUE;
 }
 
-bool EnsureOrigLoaded() {
-    InitOnceExecuteOnce(&g_origInitOnce, InitOrigNvldumdCallback, nullptr, nullptr);
-    return g_orig.hOrig != nullptr;
+bool EnsureDx1xLoaded() {
+    InitOnceExecuteOnce(&g_dx1xInitOnce, InitDx1xCallback, nullptr, nullptr);
+    return g_dx1x.hMod != nullptr;
+}
+
+BOOL CALLBACK InitDx9Callback(PINIT_ONCE, PVOID, PVOID*) {
+    if (!EnsureDriverDir()) return FALSE;
+
+    wchar_t dllPath[MAX_PATH] = {};
+    if (_snwprintf_s(dllPath, MAX_PATH, _TRUNCATE, L"%s\\nvd3dumx.dll", g_driverDir) < 0) {
+        return FALSE;
+    }
+
+    HMODULE hMod = LoadLibraryExW(dllPath, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (!hMod) {
+        rd_drv::DebugLog(1, 1, "nvldumd", "LoadLibraryExW failed for nvd3dumx.dll (err=%lu)", GetLastError());
+        return FALSE;
+    }
+
+    g_dx9.hMod             = hMod;
+    g_dx9.OpenAdapter      = reinterpret_cast<PFN_OpenAdapter>(GetProcAddress(hMod, "OpenAdapter"));
+    g_dx9.QueryOglResource = reinterpret_cast<PFN_QueryOglResource>(GetProcAddress(hMod, "QueryOglResource"));
+    return TRUE;
+}
+
+bool EnsureDx9Loaded() {
+    InitOnceExecuteOnce(&g_dx9InitOnce, InitDx9Callback, nullptr, nullptr);
+    return g_dx9.hMod != nullptr;
 }
 
 bool CheckIfProcessShouldAttach(LONG& outLogLevel) {
@@ -218,52 +300,24 @@ bool CheckIfProcessShouldAttach(LONG& outLogLevel) {
     return attach;
 }
 
-BOOL CALLBACK LoadCaptureDllCallback(PINIT_ONCE, PVOID, PVOID*) {
-    wchar_t dir[MAX_PATH] = {};
-    if (!GetProxyDirectory(dir, MAX_PATH)) return FALSE;
-
-    wchar_t capPath[MAX_PATH] = {};
-    if (_snwprintf_s(capPath, MAX_PATH, _TRUNCATE, L"%s\\ddi11_capture.dll", dir) < 0) {
-        return FALSE;
-    }
-
-    if (GetFileAttributesW(capPath) == INVALID_FILE_ATTRIBUTES) {
-        return FALSE;
-    }
-
-    HMODULE hCap = LoadLibraryExW(capPath, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-    if (!hCap) return FALSE;
-
-    auto pfn = reinterpret_cast<PFN_CaptureOnOpenAdapter10_2>(
-        GetProcAddress(hCap, "Capture_OnOpenAdapter10_2"));
-    if (!pfn) {
-        FreeLibrary(hCap);
-        return FALSE;
-    }
-
-    g_hCaptureDll = hCap;
-    g_pfnCaptureOnOpenAdapter10_2 = pfn;
-    return TRUE;
-}
-
 } // namespace
 
 extern "C" {
 
 HRESULT WINAPI OpenAdapter(void* pOpen) {
-    if (!EnsureOrigLoaded() || !g_orig.OpenAdapter) return E_FAIL;
-    return g_orig.OpenAdapter(pOpen);
+    if (!EnsureDx9Loaded() || !g_dx9.OpenAdapter) return E_FAIL;
+    return g_dx9.OpenAdapter(pOpen);
 }
 
 HRESULT WINAPI OpenAdapter10(void* pArgs) {
-    if (!EnsureOrigLoaded() || !g_orig.OpenAdapter10) return E_FAIL;
-    return g_orig.OpenAdapter10(pArgs);
+    if (!EnsureDx1xLoaded() || !g_dx1x.OpenAdapter10) return E_FAIL;
+    return g_dx1x.OpenAdapter10(pArgs);
 }
 
 HRESULT WINAPI OpenAdapter10_2(void* pArgs) {
-    if (!EnsureOrigLoaded() || !g_orig.OpenAdapter10_2) return E_FAIL;
+    if (!EnsureDx1xLoaded() || !g_dx1x.OpenAdapter10_2) return E_FAIL;
 
-    HRESULT hr = g_orig.OpenAdapter10_2(pArgs);
+    HRESULT hr = g_dx1x.OpenAdapter10_2(pArgs);
     if (FAILED(hr) || tls_inOpenAdapter10_2) {
         return hr;
     }
@@ -275,17 +329,12 @@ HRESULT WINAPI OpenAdapter10_2(void* pArgs) {
     }
 
     tls_inOpenAdapter10_2 = true;
-    InitOnceExecuteOnce(&g_capInitOnce, LoadCaptureDllCallback, nullptr, nullptr);
-    if (g_pfnCaptureOnOpenAdapter10_2) {
-        rd_drv::DebugLog(logLevel, 2, "nvproxy", "Attaching ddi11_capture.dll on OpenAdapter10_2");
-        HRESULT capHr = g_pfnCaptureOnOpenAdapter10_2(pArgs, g_orig.hOrig);
-        if (FAILED(capHr)) {
-            rd_drv::DebugLog(logLevel, 1, "nvproxy",
-                             "Capture_OnOpenAdapter10_2 failed (hr=0x%08X), continuing with passthrough",
-                             static_cast<unsigned>(capHr));
-        }
-    } else {
-        rd_drv::DebugLog(logLevel, 2, "nvproxy", "ddi11_capture.dll failed to load (lastErr=%lu)", GetLastError());
+    rd_drv::DebugLog(logLevel, 2, "nvldumd", "Attaching static DDI11 capture on OpenAdapter10_2");
+    HRESULT capHr = rd::AttachAdapter10_2(static_cast<D3D10DDIARG_OPENADAPTER*>(pArgs), g_dx1x.hMod);
+    if (FAILED(capHr)) {
+        rd_drv::DebugLog(logLevel, 1, "nvldumd",
+                         "AttachAdapter10_2 failed (hr=0x%08X), continuing with passthrough",
+                         static_cast<unsigned>(capHr));
     }
     tls_inOpenAdapter10_2 = false;
 
@@ -293,43 +342,47 @@ HRESULT WINAPI OpenAdapter10_2(void* pArgs) {
 }
 
 HRESULT WINAPI OpenAdapter12(void* pArgs) {
-    if (!EnsureOrigLoaded() || !g_orig.OpenAdapter12) return E_FAIL;
-    return g_orig.OpenAdapter12(pArgs);
+    if (!EnsureDx1xLoaded() || !g_dx1x.OpenAdapter12) return E_FAIL;
+    return g_dx1x.OpenAdapter12(pArgs);
 }
 
 BOOL WINAPI QueryOglResource(void* pQuery) {
-    if (!EnsureOrigLoaded() || !g_orig.QueryOglResource) return FALSE;
-    return g_orig.QueryOglResource(pQuery);
+    if (!EnsureDx9Loaded() || !g_dx9.QueryOglResource) return FALSE;
+    return g_dx9.QueryOglResource(pQuery);
 }
 
 HRESULT WINAPI NVAPI_Thunk(uint64_t hDevice, uint32_t method, void* data, size_t dataSize) {
-    if (!EnsureOrigLoaded() || !g_orig.NVAPI_Thunk) return E_FAIL;
-    return g_orig.NVAPI_Thunk(hDevice, method, data, dataSize);
+    if (!EnsureDx1xLoaded() || !g_dx1x.NVAPI_Thunk) return E_FAIL;
+    return g_dx1x.NVAPI_Thunk(hDevice, method, data, dataSize);
 }
 
 void* __cdecl NVDEV_Thunk(uint32_t id) {
-    if (!EnsureOrigLoaded() || !g_orig.NVDEV_Thunk) return nullptr;
-    return g_orig.NVDEV_Thunk(id);
+    if (!EnsureDx1xLoaded() || !g_dx1x.NVDEV_Thunk) return nullptr;
+    return g_dx1x.NVDEV_Thunk(id);
 }
 
 HRESULT WINAPI NVENCODEAPI_Thunk(uint64_t hDevice, uint32_t method, void* data, size_t dataSize) {
-    if (!EnsureOrigLoaded() || !g_orig.NVENCODEAPI_Thunk) return E_FAIL;
-    return g_orig.NVENCODEAPI_Thunk(hDevice, method, data, dataSize);
+    if (!EnsureDx1xLoaded() || !g_dx1x.NVENCODEAPI_Thunk) return E_FAIL;
+    return g_dx1x.NVENCODEAPI_Thunk(hDevice, method, data, dataSize);
 }
 
 bool __cdecl useCFGModules() {
-    if (!EnsureOrigLoaded() || !g_orig.useCFGModules) return false;
-    return g_orig.useCFGModules();
+    PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY policy = {};
+    if (!GetProcessMitigationPolicy(GetCurrentProcess(),
+                                    ProcessControlFlowGuardPolicy,
+                                    &policy,
+                                    sizeof(policy))) {
+        return false;
+    }
+    return policy.EnableControlFlowGuard != 0;
 }
 
 uint32_t __cdecl GetNvCameraUsageMode() {
-    if (!EnsureOrigLoaded() || !g_orig.GetNvCameraUsageMode) return 0;
-    return g_orig.GetNvCameraUsageMode();
+    return 0u;
 }
 
 void* __cdecl getNvldumdHeapFunctionTable() {
-    if (!EnsureOrigLoaded() || !g_orig.getNvldumdHeapFunctionTable) return nullptr;
-    return g_orig.getNvldumdHeapFunctionTable();
+    return const_cast<NvldumdHeapFunctionTable*>(&g_heapStubTable);
 }
 
 } // extern "C"

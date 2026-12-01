@@ -22,20 +22,6 @@ bool IsPidAlive(DWORD pid) {
     return alive;
 }
 
-void EnsureDirectoryTree(const std::wstring& dir) {
-    if (dir.empty()) return;
-    std::wstring cur;
-    cur.reserve(dir.size());
-    for (size_t i = 0; i < dir.size(); ++i) {
-        wchar_t c = dir[i];
-        cur.push_back(c);
-        if ((c == L'\\' || c == L'/') && cur.size() > 3) {
-            CreateDirectoryW(cur.c_str(), nullptr);
-        }
-    }
-    CreateDirectoryW(cur.c_str(), nullptr);
-}
-
 } // namespace
 
 CaptureIpcClient& CaptureIpcClient::Get() {
@@ -249,37 +235,6 @@ LONG CaptureIpcClient::GetLogLevel() {
     }
     ReleaseSRWLockShared(&lock_);
     return lvl;
-}
-
-std::wstring CaptureIpcClient::BuildCaptureFilePath(uint64_t frameNumber) {
-    std::wstring dir = GetCaptureDir();
-    EnsureDirectoryTree(dir);
-
-    std::wstring exe = GetExeName();
-    // Strip .exe suffix if present for cleaner filename
-    if (exe.size() > 4 && _wcsicmp(exe.c_str() + exe.size() - 4, L".exe") == 0) {
-        exe.resize(exe.size() - 4);
-    }
-    if (exe.empty()) {
-        exe = L"d3d11_app";
-    }
-
-    SYSTEMTIME st = {};
-    GetLocalTime(&st);
-
-    wchar_t fileName[256] = {};
-    _snwprintf_s(fileName, _countof(fileName), _TRUNCATE,
-                 L"%s_pid%lu_f%llu_%04u%02u%02u_%02u%02u%02u.rdc",
-                 exe.c_str(),
-                 GetCurrentProcessId(),
-                 static_cast<unsigned long long>(frameNumber),
-                 st.wYear, st.wMonth, st.wDay,
-                 st.wHour, st.wMinute, st.wSecond);
-
-    if (!dir.empty() && dir.back() != L'\\' && dir.back() != L'/') {
-        dir.push_back(L'\\');
-    }
-    return dir + fileName;
 }
 
 } // namespace rd
