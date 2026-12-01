@@ -455,7 +455,7 @@ void LauncherApp::CreateControls() {
     ctlBanner_ = mk(0, L"STATIC", L"", SS_OWNERDRAW, IDC_BANNER);
 
     // System & Safety group
-    grpSafety_        = mk(0, L"BUTTON", L"System Safety & Driver Status", BS_GROUPBOX, 0);
+    grpSafety_        = mk(0, L"BUTTON", L"System Safety && Driver Status", BS_GROUPBOX, 0);
     lblHealthLine1_   = mk(0, L"STATIC", L"Probing GPU adapters and UMD registry...", SS_NOPREFIX, 0);
     lblHealthLine2_   = mk(0, L"STATIC", L"", SS_NOPREFIX, 0);
     btnEnableProxy_   = mk(0, L"BUTTON", L"Enable D3D11 Proxy", WS_TABSTOP, IDC_BTN_ENABLE_PROXY);
@@ -464,7 +464,7 @@ void LauncherApp::CreateControls() {
     btnRefreshHealth_ = mk(0, L"BUTTON", L"Refresh Status", WS_TABSTOP, IDC_BTN_REFRESH_HEALTH);
 
     // Target & Capture configuration group
-    grpConfig_       = mk(0, L"BUTTON", L"Target Program & Capture Configuration", BS_GROUPBOX, 0);
+    grpConfig_       = mk(0, L"BUTTON", L"Target Program && Capture Configuration", BS_GROUPBOX, 0);
     lblPreset_       = mk(0, L"STATIC", L"Preset:", SS_CENTERIMAGE, 0);
     cmbPreset_       = mk(0, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_CMB_PRESET);
     btnSavePreset_   = mk(0, L"BUTTON", L"Save", WS_TABSTOP, IDC_BTN_SAVE_PRESET);
@@ -555,7 +555,7 @@ void LauncherApp::CreateControls() {
     btnOpenViewer_ = mk(0, L"BUTTON", L"Open in Viewer", WS_TABSTOP, IDC_BTN_OPEN_VIEWER);
 
     // Bottom right: Live Log
-    grpLog_      = mk(0, L"BUTTON", L"Live Event & Module Audit Log", BS_GROUPBOX, 0);
+    grpLog_      = mk(0, L"BUTTON", L"Live Event && Module Audit Log", BS_GROUPBOX, 0);
     edtLog_      = mk(WS_EX_CLIENTEDGE, L"EDIT", L"",
                       ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL | WS_TABSTOP, IDC_EDT_LOG);
     btnClearLog_ = mk(0, L"BUTTON", L"Clear Log", WS_TABSTOP, IDC_BTN_CLEAR_LOG);
@@ -660,12 +660,12 @@ void LauncherApp::LayoutControls(int clientW, int clientH) {
         ry += rowH + S(8);
 
         // Row 4: Checkboxes + Main Action Buttons
-        const int chkW1 = S(330);
-        const int chkW2 = S(280);
+        const int chkW1 = S(365);
+        const int chkW2 = S(315);
         MoveWindow(chkForceNvidia_, gx, ry + S(2), chkW1, S(22), TRUE);
         MoveWindow(chkAutoRestore_, gx + chkW1 + gap, ry + S(2), chkW2, S(22), TRUE);
 
-        const int actW1 = S(138), actW2 = S(128), actW3 = S(145);
+        const int actW1 = S(126), actW2 = S(118), actW3 = S(138);
         const int actStart = gx + gw - (actW1 + actW2 + actW3 + 2 * gap);
         MoveWindow(btnLaunch_,     actStart,                         ry - S(2), actW1, btnH, TRUE);
         MoveWindow(btnCaptureNow_, actStart + actW1 + gap,           ry - S(2), actW2, btnH, TRUE);
