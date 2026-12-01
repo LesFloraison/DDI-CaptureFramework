@@ -28,6 +28,7 @@ captures/
 *.png
 *.reg
 nvldumdx_orig_path.txt
+rd_launcher_presets.ini
 
 # IDE files
 .vs/

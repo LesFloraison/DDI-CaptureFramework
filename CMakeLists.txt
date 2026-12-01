@@ -47,6 +47,23 @@ add_executable(rd_ctl
 )
 target_link_libraries(rd_ctl PRIVATE rd_rdc_io_static advapi32 user32)
 
+# --- Universal Win32 GUI Launcher (rd_launcher.exe) ---
+add_library(rd_launcher_core STATIC
+    src/launcher/launcher_config.cpp
+    src/launcher/env_monitor.cpp
+    src/launcher/control_host.cpp
+    src/ctl/ring_sink.cpp
+)
+target_link_libraries(rd_launcher_core PUBLIC rd_rdc_io_static dxgi advapi32 user32 psapi)
+
+add_executable(rd_launcher WIN32
+    src/launcher/main.cpp
+    src/launcher/launcher_app.cpp
+    src/launcher/rd_launcher.rc
+)
+target_link_libraries(rd_launcher PRIVATE rd_launcher_core comctl32 comdlg32 shell32 ole32 gdi32 user32)
+target_link_options(rd_launcher PRIVATE /MANIFEST:NO)
+
 # --- Offline Single-UMD Load & Zero-Extra-DLL Smoke Test ---
 add_executable(proxy_load_test
     tests/proxy_load_test/proxy_load_test.cpp
@@ -70,6 +87,12 @@ add_executable(test_ring_stream
     src/ctl/ring_sink.cpp
 )
 target_link_libraries(test_ring_stream PRIVATE rd_rdc_io_static advapi32)
+
+add_executable(test_launcher_core
+    tests/unit/test_launcher_core.cpp
+    src/capture/ring_client.cpp
+)
+target_link_libraries(test_launcher_core PRIVATE rd_launcher_core advapi32)
 
 # --- D3D11 Sample Apps (run on NVIDIA dGPU via NvOptimusEnablement + DXGI enum) ---
 add_executable(sample_triangle

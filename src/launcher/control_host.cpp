@@ -1,0 +1,337 @@
+#include "launcher/control_host.h"
+
+#include "common/process_filter.h"
+
+#include <sddl.h>
+#include <algorithm>
+#include <cwctype>
+#include <sstream>
+
+namespace rd_launcher {
+namespace {
+
+bool IsPidAlive(DWORD pid) {
+    if (pid == 0) return false;
+    HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (!h) {
+        return GetLastError() == ERROR_ACCESS_DENIED;
+    }
+    bool alive = (WaitForSingleObject(h, 0) == WAIT_TIMEOUT);
+    CloseHandle(h);
+    return alive;
+}
+
+void EnsureDirectoryTree(const std::wstring& dir) {
+    if (dir.empty()) return;
+    std::wstring cur;
+    cur.reserve(dir.size());
+    for (size_t i = 0; i < dir.size(); ++i) {
+        wchar_t c = dir[i];
+        cur.push_back(c);
+        if ((c == L'\\' || c == L'/') && cur.size() > 3) {
+            CreateDirectoryW(cur.c_str(), nullptr);
+        }
+    }
+    CreateDirectoryW(cur.c_str(), nullptr);
+}
+
+std::vector<std::wstring> ParseCsvLower(const std::wstring& csv) {
+    std::vector<std::wstring> out;
+    size_t start = 0;
+    while (start < csv.size()) {
+        size_t comma = csv.find_first_of(L",;", start);
+        std::wstring item = (comma == std::wstring::npos)
+                                ? csv.substr(start)
+                                : csv.substr(start, comma - start);
+
+        size_t a = 0;
+        while (a < item.size() && iswspace(item[a])) ++a;
+        size_t b = item.size();
+        while (b > a && iswspace(item[b - 1])) --b;
+        item = item.substr(a, b - a);
+        for (wchar_t& c : item) c = static_cast<wchar_t>(towlower(c));
+
+        if (!item.empty()) {
+            bool dup = false;
+            for (const auto& ex : out) {
+                if (ex == item) { dup = true; break; }
+            }
+            if (!dup) out.push_back(std::move(item));
+        }
+
+        if (comma == std::wstring::npos) break;
+        start = comma + 1;
+    }
+    return out;
+}
+
+} // namespace
+
+ControlHost::~ControlHost() {
+    Stop();
+}
+
+bool ControlHost::Start(const LauncherSettings& settings,
+                        const TargetPreset* activePreset,
+                        rd_ctl::CaptureEventCallback onCaptureEvent) {
+    Stop();
+
+    SECURITY_ATTRIBUTES sa = {};
+    sa.nLength        = sizeof(sa);
+    sa.bInheritHandle = FALSE;
+    PSECURITY_DESCRIPTOR pSD = nullptr;
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"D:(A;;GA;;;AU)(A;;GA;;;WD)S:(ML;;NW;;;LW)", SDDL_REVISION_1, &pSD, nullptr)) {
+        sa.lpSecurityDescriptor = pSD;
+    }
+
+    hMap_ = CreateFileMappingW(INVALID_HANDLE_VALUE, pSD ? &sa : nullptr,
+                               PAGE_READWRITE, 0, sizeof(rd_drv::RdDrvSharedControl),
+                               rd_drv::kSharedMemName);
+    DWORD createErr = GetLastError();
+    if (pSD) LocalFree(pSD);
+    if (!hMap_) {
+        return false;
+    }
+
+    ctl_ = static_cast<rd_drv::RdDrvSharedControl*>(
+        MapViewOfFile(hMap_, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0,
+                      sizeof(rd_drv::RdDrvSharedControl)));
+    if (!ctl_) {
+        Stop();
+        return false;
+    }
+
+    if (createErr != ERROR_ALREADY_EXISTS || !rd_drv::IsSharedControlValid(ctl_)) {
+        ZeroMemory(ctl_, sizeof(*ctl_));
+        ctl_->magic      = rd_drv::kSharedMagic;
+        ctl_->version    = rd_drv::kSharedVersion;
+        ctl_->structSize = sizeof(rd_drv::RdDrvSharedControl);
+    }
+
+    ApplySettings(settings, activePreset);
+
+    ringSink_.SetEventCallback(std::move(onCaptureEvent));
+    if (!ringSink_.Start(ctl_)) {
+        Stop();
+        return false;
+    }
+
+    return true;
+}
+
+void ControlHost::Stop() {
+    ringSink_.Stop();
+    ringSink_.SetEventCallback(nullptr);
+    if (ctl_) {
+        UnmapViewOfFile(ctl_);
+        ctl_ = nullptr;
+    }
+    if (hMap_) {
+        CloseHandle(hMap_);
+        hMap_ = nullptr;
+    }
+    fpsTracks_.clear();
+    hotkeyWasDown_ = false;
+}
+
+void ControlHost::ApplySettings(const LauncherSettings& settings, const TargetPreset* activePreset) {
+    if (!ctl_) return;
+
+    InterlockedExchange(&ctl_->hotkeyVk, settings.hotkeyVk > 0 ? settings.hotkeyVk : VK_F12);
+    InterlockedExchange(&ctl_->logLevel, std::clamp(settings.logLevel, 0, 3));
+
+    if (!settings.captureDir.empty()) {
+        EnsureDirectoryTree(settings.captureDir);
+        wcsncpy_s(ctl_->captureDir, rd_drv::kMaxPathLen, settings.captureDir.c_str(), _TRUNCATE);
+    }
+
+    const int mode = activePreset ? activePreset->filterMode : rd_drv::MODE_WHITELIST;
+    InterlockedExchange(&ctl_->mode, mode);
+
+    std::wstring wlCsv = activePreset ? activePreset->whitelistCsv : L"";
+    if (wlCsv.empty() && activePreset && !activePreset->exePath.empty()) {
+        wlCsv = ExtractExeBasenameLower(activePreset->exePath);
+    }
+
+    const auto items = ParseCsvLower(wlCsv);
+    const LONG count = static_cast<LONG>(std::min<size_t>(items.size(), rd_drv::kMaxWhitelist));
+    for (LONG i = 0; i < count; ++i) {
+        wcsncpy_s(ctl_->whitelist[i], rd_drv::kMaxExeNameLen, items[static_cast<size_t>(i)].c_str(), _TRUNCATE);
+    }
+    for (LONG i = count; i < static_cast<LONG>(rd_drv::kMaxWhitelist); ++i) {
+        ctl_->whitelist[i][0] = L'\0';
+    }
+    InterlockedExchange(&ctl_->whitelistCount, count);
+}
+
+bool ControlHost::PollHotkey() {
+    if (!ctl_) return false;
+    const LONG vk = InterlockedCompareExchange(&ctl_->hotkeyVk, 0, 0);
+    if (vk <= 0) return false;
+
+    const bool isDown = (GetAsyncKeyState(static_cast<int>(vk)) & 0x8000) != 0;
+    const bool triggered = (isDown && !hotkeyWasDown_);
+    hotkeyWasDown_ = isDown;
+
+    if (triggered) {
+        InterlockedIncrement(&ctl_->globalTriggerSeq);
+    }
+    return triggered;
+}
+
+std::vector<ProcessSnapshot> ControlHost::PollProcesses() {
+    std::vector<ProcessSnapshot> list;
+    if (!ctl_) return list;
+
+    const ULONGLONG nowMs = GetTickCount64();
+    std::unordered_map<DWORD, bool> seen;
+
+    for (uint32_t i = 0; i < rd_drv::kMaxProcs; ++i) {
+        auto& e = ctl_->procs[i];
+        if (InterlockedCompareExchange(&e.inUse, 0, 0) == 0) continue;
+
+        const DWORD pid = static_cast<DWORD>(InterlockedCompareExchange(&e.pid, 0, 0));
+        if (pid == 0 || !IsPidAlive(pid)) {
+            InterlockedExchange(&e.inUse, 0);
+            continue;
+        }
+
+        ProcessSnapshot snap;
+        snap.pid             = pid;
+        snap.exeName         = e.exeName;
+        snap.state           = static_cast<rd_drv::CaptureState>(InterlockedCompareExchange(&e.captureState, 0, 0));
+        snap.frameCount      = InterlockedCompareExchange64(&e.frameCount, 0, 0);
+        snap.captureCount    = InterlockedCompareExchange(&e.captureCount, 0, 0);
+        snap.lastCapturePath = e.lastCapturePath;
+
+        auto& tr = fpsTracks_[pid];
+        if (tr.lastTickMs == 0) {
+            tr.lastTickMs = nowMs;
+            tr.lastFrames = snap.frameCount;
+            tr.fps        = 0.0;
+        } else {
+            const ULONGLONG dtMs = nowMs - tr.lastTickMs;
+            if (dtMs >= 500) {
+                const int64_t df = snap.frameCount - tr.lastFrames;
+                if (df >= 0) {
+                    tr.fps = (static_cast<double>(df) * 1000.0) / static_cast<double>(dtMs);
+                }
+                tr.lastTickMs = nowMs;
+                tr.lastFrames = snap.frameCount;
+            }
+        }
+        snap.fps = tr.fps;
+        seen[pid] = true;
+        list.push_back(std::move(snap));
+    }
+
+    for (auto it = fpsTracks_.begin(); it != fpsTracks_.end();) {
+        if (seen.find(it->first) == seen.end()) {
+            it = fpsTracks_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    return list;
+}
+
+bool ControlHost::TriggerCapturePid(DWORD pid) {
+    if (!ctl_ || pid == 0) return false;
+    for (uint32_t i = 0; i < rd_drv::kMaxProcs; ++i) {
+        auto& e = ctl_->procs[i];
+        if (InterlockedCompareExchange(&e.inUse, 0, 0) != 0 &&
+            static_cast<DWORD>(InterlockedCompareExchange(&e.pid, 0, 0)) == pid) {
+            InterlockedIncrement(&e.triggerSeq);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ControlHost::TriggerCaptureAll() {
+    if (!ctl_) return false;
+    InterlockedIncrement(&ctl_->globalTriggerSeq);
+    return true;
+}
+
+ReadinessStatus ControlHost::EvaluateReadiness(const SystemHealthStatus& health,
+                                                 bool ringRunning,
+                                                 const std::vector<ProcessSnapshot>& procs,
+                                                 int hotkeyVk) {
+    ReadinessStatus rs;
+    rs.attachedCount = static_cast<int>(procs.size());
+
+    bool hasCapturing = false;
+    bool hasError     = false;
+    for (const auto& p : procs) {
+        if (p.frameCount > 0) ++rs.activeCount;
+        if (p.state == rd_drv::CAP_RECORDING || p.state == rd_drv::CAP_FLUSHING ||
+            p.state == rd_drv::CAP_ARMED) {
+            hasCapturing = true;
+        } else if (p.state == rd_drv::CAP_ERROR) {
+            hasError = true;
+        }
+    }
+
+    if (!health.proxyDllExists) {
+        rs.level    = ReadinessLevel::NotReady;
+        rs.headline = L"NOT READY - Single UMD DLL Missing";
+        rs.detail   = L"Expected " + health.expectedProxyDllPath + L". Build Release targets first.";
+        return rs;
+    }
+
+    if (!ringRunning) {
+        rs.level    = ReadinessLevel::NotReady;
+        rs.headline = L"NOT READY - Out-of-Process Ring Sink Stopped";
+        rs.detail   = L"32 MiB shared-memory ring sink (Local\\RdDrvDataRing_v1) is inactive.";
+        return rs;
+    }
+
+    if (!health.slot2IsProxy) {
+        rs.level    = ReadinessLevel::NotReady;
+        rs.headline = L"NOT READY - D3D11 UMD Proxy (Slot [2]) is OFF";
+        rs.detail   = health.hasActiveIgpu
+                          ? L"Click 'Enable D3D11 Proxy' or 'Launch Target' to redirect Slot [2] to nvldumdx.dll."
+                          : L"No active non-NVIDIA iGPU detected! Single-GPU safety guard active.";
+        return rs;
+    }
+
+    if (hasCapturing) {
+        rs.level    = ReadinessLevel::Capturing;
+        rs.headline = L"CAPTURING - Streaming Frame via 32 MiB Ring Offload";
+        rs.detail   = L"DDI11 capture & out-of-process LZ4 .rdc write in progress...";
+        return rs;
+    }
+
+    if (hasError) {
+        rs.level    = ReadinessLevel::Error;
+        rs.headline = L"CAPTURE ERROR - Check Live Log";
+        rs.detail   = L"An attached process reported CAP_ERROR on last capture attempt.";
+        return rs;
+    }
+
+    if (rs.attachedCount > 0) {
+        rs.level = ReadinessLevel::Ready;
+        std::wostringstream hl;
+        hl << L"READY TO CAPTURE (" << rs.attachedCount << L" DX11 process"
+           << (rs.attachedCount > 1 ? L"es" : L"") << L" attached)";
+        rs.headline = hl.str();
+
+        std::wostringstream dt;
+        dt << L"Press " << HotkeyVkToName(hotkeyVk) << L" or click 'Capture Now' | "
+           << L"Active rendering processes: " << rs.activeCount
+           << L" | 0-extra-DLL single nvldumdx.dll active";
+        rs.detail = dt.str();
+        return rs;
+    }
+
+    rs.level    = ReadinessLevel::Waiting;
+    rs.headline = L"WAITING - D3D11 Proxy Armed, No Target Attached Yet";
+    rs.detail   = L"Click 'Launch Target' or start a whitelisted DX11 app externally; hot-trigger via " +
+                  HotkeyVkToName(hotkeyVk) + L".";
+    return rs;
+}
+
+} // namespace rd_launcher

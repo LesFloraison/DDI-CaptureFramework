@@ -45,7 +45,17 @@ cmake --build D:\AGYrepo\renderduck_drv\build --config Release
 
 ---
 
-## Usage (Elevated PowerShell)
+## Usage
+
+### Option 1: Universal GUI Launcher (`rd_launcher.exe`, Recommended)
+
+Run `.\build\Release\rd_launcher.exe` (UAC administrator elevation built into manifest):
+- Displays a live **Capture Readiness Banner** (`READY` / `WAITING` / `CAPTURING` / `NOT READY`), active iGPU/dGPU/Slot `[2]` status, backup status, and `RenderDuckDrv_BootRestoreUMD` task status.
+- Hosts `Local\RdDrvSharedCtl_v1` and the 32 MiB `Local\RdDrvDataRing_v1` sink internally (no separate `rd_ctl daemon` window required).
+- Manages target presets (`rd_launcher_presets.ini`), launches targets (auto-enabling Slot `[2]` and temporary MSHybrid NVIDIA preference if enabled), shows live attached DX11 processes & FPS, performs live **0-Extra-DLL module audits**, and runs `rdc_verify.exe --validate` or opens `.rdc` files directly.
+- Automatically restores factory NVIDIA `UserModeDriverName` and temporary `UserGpuPreferences` on exit.
+
+### Option 2: CLI (Elevated PowerShell)
 
 ```powershell
 # 1. Start the control plane + ring sink daemon (Whitelist mode, or --mode wildcard)

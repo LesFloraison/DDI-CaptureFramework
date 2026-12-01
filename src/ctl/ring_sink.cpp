@@ -57,6 +57,22 @@ CaptureRingSink::~CaptureRingSink() {
     Stop();
 }
 
+void CaptureRingSink::SetEventCallback(CaptureEventCallback cb) {
+    AcquireSRWLockExclusive(&cbLock_);
+    eventCallback_ = std::move(cb);
+    ReleaseSRWLockExclusive(&cbLock_);
+}
+
+void CaptureRingSink::NotifyEvent(const CaptureCompletedEvent& ev) {
+    CaptureEventCallback cbCopy;
+    AcquireSRWLockShared(&cbLock_);
+    cbCopy = eventCallback_;
+    ReleaseSRWLockShared(&cbLock_);
+    if (cbCopy) {
+        cbCopy(ev);
+    }
+}
+
 bool CaptureRingSink::Start(const rd_drv::RdDrvSharedControl* ctl) {
     if (!ctl) return false;
     Stop();
@@ -110,10 +126,12 @@ bool CaptureRingSink::Start(const rd_drv::RdDrvSharedControl* ctl) {
         return false;
     }
 
+    InterlockedExchange(&running_, 1);
     return true;
 }
 
 void CaptureRingSink::Stop() {
+    InterlockedExchange(&running_, 0);
     InterlockedExchange(&stopRequested_, 1);
     if (hDataEvent_) {
         SetEvent(hDataEvent_);
@@ -202,11 +220,21 @@ void CaptureRingSink::ProcessOneSession() {
 
     rd::RdcStreamingWriter writer;
     if (!writer.Begin(outPath, timeBase, timeFreq, nullptr, true)) {
+        const DWORD err = GetLastError();
         fprintf(stderr, "[sink] Failed to open output RDC '%ls' (err=%lu)\n",
-                outPath.c_str(), GetLastError());
+                outPath.c_str(), err);
         fflush(stderr);
         InterlockedExchange(&hdr_->sessionState, rd_drv::RING_DONE_ERR);
         SetEvent(hSpaceEvent_);
+
+        CaptureCompletedEvent ev = {};
+        ev.success     = false;
+        ev.pid         = pid;
+        ev.frameNumber = frameNum;
+        ev.exeName     = exeCopy;
+        ev.filePath    = outPath;
+        ev.message     = L"Failed to create output .rdc file";
+        NotifyEvent(ev);
         return;
     }
 
@@ -275,6 +303,18 @@ void CaptureRingSink::ProcessOneSession() {
                static_cast<unsigned long long>(writer.CompressedBytes()),
                static_cast<unsigned long long>(elapsedMs));
         fflush(stdout);
+
+        CaptureCompletedEvent ev = {};
+        ev.success     = true;
+        ev.pid         = pid;
+        ev.frameNumber = frameNum;
+        ev.rawBytes    = writer.UncompressedBytes();
+        ev.lz4Bytes    = writer.CompressedBytes();
+        ev.elapsedMs   = elapsedMs;
+        ev.exeName     = exeCopy;
+        ev.filePath    = outPath;
+        ev.message     = L"Saved capture";
+        NotifyEvent(ev);
     } else {
         writer.Abort();
         if (producerDead) {
@@ -284,9 +324,20 @@ void CaptureRingSink::ProcessOneSession() {
             InterlockedExchange(&hdr_->sessionState, rd_drv::RING_DONE_ERR);
         }
         SetEvent(hSpaceEvent_);
-        fprintf(stderr, "[sink] Aborted capture for pid=%lu (%s)\n",
-                pid, producerDead ? "producer exited" : (aborted ? "aborted" : "write error"));
+        const char* reason = producerDead ? "producer exited" : (aborted ? "aborted" : "write error");
+        fprintf(stderr, "[sink] Aborted capture for pid=%lu (%s)\n", pid, reason);
         fflush(stderr);
+
+        CaptureCompletedEvent ev = {};
+        ev.success     = false;
+        ev.pid         = pid;
+        ev.frameNumber = frameNum;
+        ev.elapsedMs   = GetTickCount64() - tStartMs;
+        ev.exeName     = exeCopy;
+        ev.filePath    = outPath;
+        ev.message     = producerDead ? L"Producer exited mid-stream"
+                                      : (aborted ? L"Capture aborted" : L"Disk/LZ4 write error");
+        NotifyEvent(ev);
     }
 }
 
