@@ -37,15 +37,32 @@ struct Dx9DriverProcs {
     PFN_QueryOglResource QueryOglResource = nullptr;
 };
 
-INIT_ONCE       g_dirInitOnce  = INIT_ONCE_STATIC_INIT;
-wchar_t         g_driverDir[MAX_PATH] = {};
-bool            g_driverDirReady = false;
+struct NvDependencyInfo {
+    uint32_t version;          // 0x00010000u
+    uint32_t structSize;       // 0x40u (64)
+    HMODULE  hNvldumd;         // our nvldumdx.dll module
+    HMODULE  hNvGpuComp64;     // <DriverStoreDir>\nvgpucomp64.dll
+    HMODULE  hNvMessageBus;    // optional
+    HMODULE  hNvCamera;        // optional
+    HMODULE  hNvPresent;       // optional
+    HMODULE  hNvMemMapStorage; // <DriverStoreDir>\NvMemMapStoragex.dll
+    uint64_t reserved;         // 0
+};
+static_assert(sizeof(NvDependencyInfo) == 64, "NvDependencyInfo must be 64 bytes");
+using PFN_SetDependencyInfo = void (__cdecl*)(const NvDependencyInfo*);
 
-INIT_ONCE       g_dx1xInitOnce = INIT_ONCE_STATIC_INIT;
-Dx1xDriverProcs g_dx1x = {};
+INIT_ONCE        g_dirInitOnce  = INIT_ONCE_STATIC_INIT;
+wchar_t          g_driverDir[MAX_PATH] = {};
+bool             g_driverDirReady = false;
 
-INIT_ONCE       g_dx9InitOnce  = INIT_ONCE_STATIC_INIT;
-Dx9DriverProcs  g_dx9 = {};
+INIT_ONCE        g_depsInitOnce = INIT_ONCE_STATIC_INIT;
+NvDependencyInfo g_depInfo = {};
+
+INIT_ONCE        g_dx1xInitOnce = INIT_ONCE_STATIC_INIT;
+Dx1xDriverProcs  g_dx1x = {};
+
+INIT_ONCE        g_dx9InitOnce  = INIT_ONCE_STATIC_INIT;
+Dx9DriverProcs   g_dx9 = {};
 
 // Thread-local recursion guard so capture engine internal calls never re-enter attach
 thread_local bool tls_inOpenAdapter10_2 = false;
@@ -217,8 +234,44 @@ bool EnsureDriverDir() {
     return g_driverDirReady;
 }
 
-BOOL CALLBACK InitDx1xCallback(PINIT_ONCE, PVOID, PVOID*) {
+HMODULE LoadDriverStoreDependency(const wchar_t* dllName) {
+    wchar_t depPath[MAX_PATH] = {};
+    if (_snwprintf_s(depPath, MAX_PATH, _TRUNCATE, L"%s\\%s", g_driverDir, dllName) < 0) {
+        return nullptr;
+    }
+    return LoadLibraryExW(depPath, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+}
+
+BOOL CALLBACK InitDriverDepsCallback(PINIT_ONCE, PVOID, PVOID*) {
     if (!EnsureDriverDir()) return FALSE;
+
+    g_depInfo.version          = 0x00010000u;
+    g_depInfo.structSize       = sizeof(NvDependencyInfo);
+    g_depInfo.hNvldumd         = g_hProxyModule;
+    g_depInfo.hNvGpuComp64     = LoadDriverStoreDependency(L"nvgpucomp64.dll");
+    g_depInfo.hNvMemMapStorage = LoadDriverStoreDependency(L"NvMemMapStoragex.dll");
+    if (!g_depInfo.hNvGpuComp64) {
+        rd_drv::DebugLog(1, 1, "nvldumd", "LoadLibraryExW failed for nvgpucomp64.dll (err=%lu)", GetLastError());
+        return FALSE;
+    }
+    return TRUE;
+}
+
+bool EnsureDriverDepsLoaded() {
+    InitOnceExecuteOnce(&g_depsInitOnce, InitDriverDepsCallback, nullptr, nullptr);
+    return g_depInfo.hNvGpuComp64 != nullptr;
+}
+
+void ApplyDependencyInfo(HMODULE hMod) {
+    if (!hMod) return;
+    auto pfnSetDep = reinterpret_cast<PFN_SetDependencyInfo>(GetProcAddress(hMod, "SetDependencyInfo"));
+    if (pfnSetDep) {
+        pfnSetDep(&g_depInfo);
+    }
+}
+
+BOOL CALLBACK InitDx1xCallback(PINIT_ONCE, PVOID, PVOID*) {
+    if (!EnsureDriverDir() || !EnsureDriverDepsLoaded()) return FALSE;
 
     wchar_t dllPath[MAX_PATH] = {};
     if (_snwprintf_s(dllPath, MAX_PATH, _TRUNCATE, L"%s\\nvwgf2umx.dll", g_driverDir) < 0) {
@@ -230,6 +283,8 @@ BOOL CALLBACK InitDx1xCallback(PINIT_ONCE, PVOID, PVOID*) {
         rd_drv::DebugLog(1, 1, "nvldumd", "LoadLibraryExW failed for nvwgf2umx.dll (err=%lu)", GetLastError());
         return FALSE;
     }
+
+    ApplyDependencyInfo(hMod);
 
     g_dx1x.hMod              = hMod;
     g_dx1x.OpenAdapter10     = reinterpret_cast<PFN_OpenAdapter10>(GetProcAddress(hMod, "OpenAdapter10"));
@@ -247,7 +302,7 @@ bool EnsureDx1xLoaded() {
 }
 
 BOOL CALLBACK InitDx9Callback(PINIT_ONCE, PVOID, PVOID*) {
-    if (!EnsureDriverDir()) return FALSE;
+    if (!EnsureDriverDir() || !EnsureDriverDepsLoaded()) return FALSE;
 
     wchar_t dllPath[MAX_PATH] = {};
     if (_snwprintf_s(dllPath, MAX_PATH, _TRUNCATE, L"%s\\nvd3dumx.dll", g_driverDir) < 0) {
@@ -259,6 +314,8 @@ BOOL CALLBACK InitDx9Callback(PINIT_ONCE, PVOID, PVOID*) {
         rd_drv::DebugLog(1, 1, "nvldumd", "LoadLibraryExW failed for nvd3dumx.dll (err=%lu)", GetLastError());
         return FALSE;
     }
+
+    ApplyDependencyInfo(hMod);
 
     g_dx9.hMod             = hMod;
     g_dx9.OpenAdapter      = reinterpret_cast<PFN_OpenAdapter>(GetProcAddress(hMod, "OpenAdapter"));
