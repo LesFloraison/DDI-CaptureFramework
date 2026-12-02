@@ -132,6 +132,9 @@ HRESULT APIENTRY Hook_CreateDevice(D3D10DDI_HADAPTER hAdapter,
     pCreateData->pWDDM2_6UMCallbacks = origUmCbPtr;
 
     if (FAILED(hr)) {
+        rd_drv::DebugLog(logLvl > 1 ? logLvl : 1, 1, "ddi11cap",
+                         "orig CreateDevice failed (hr=0x%08X, Interface=0x%08X)",
+                         static_cast<unsigned>(hr), iface);
         DdiRegistry::Get().UnregisterDevice(dev->hDrvDevice);
         return hr;
     }

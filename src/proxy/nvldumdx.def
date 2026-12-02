@@ -1,12 +1,12 @@
 EXPORTS
-    GetNvCameraUsageMode
-    OpenAdapter
-    OpenAdapter10
-    OpenAdapter10_2
-    OpenAdapter12
-    QueryOglResource
-    NVAPI_Thunk
-    NVDEV_Thunk
-    NVENCODEAPI_Thunk
-    getNvldumdHeapFunctionTable
-    useCFGModules
+    GetNvCameraUsageMode        @1
+    NVAPI_Thunk                 @2
+    NVDEV_Thunk                 @3
+    NVENCODEAPI_Thunk           @4
+    OpenAdapter10               @5
+    OpenAdapter10_2             @6
+    OpenAdapter12               @7
+    OpenAdapter                 @8
+    QueryOglResource            @9
+    getNvldumdHeapFunctionTable @10
+    useCFGModules               @11

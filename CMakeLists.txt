@@ -157,6 +157,7 @@ if(WDK_D3D10UMDDI_CANDIDATES)
         src/proxy/dllmain.cpp
         src/proxy/proxy_exports.cpp
         src/proxy/nvldumdx.def
+        src/proxy/nvldumdx.rc
     )
     target_link_libraries(nvldumdx PRIVATE ddi11_capture_static advapi32)
 else()
