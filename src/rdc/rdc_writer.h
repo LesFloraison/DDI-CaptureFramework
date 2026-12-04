@@ -6,11 +6,11 @@
 #include <string>
 #include <vector>
 
-namespace rd {
+namespace dcf {
 
 constexpr uint32_t kRdcChunkAlignment = 64;
 
-// Chunk flag bits matching RenderDoc / RenderDuck serialiser.h
+// Chunk flag bits matching RenderDoc serialiser.h
 enum ChunkFlags : uint32_t {
     kChunkFlag_None        = 0x00000000u,
     kChunkFlag_Callstack   = 0x00010000u,
@@ -37,7 +37,7 @@ enum RdcSectionFlags : uint32_t {
     kRdcSectionFlag_ZstdCompressed = 0x4u,
 };
 
-// Binary stream matching RenderDoc / RenderDuck WriteSerialiser framing exactly.
+// Binary stream matching RenderDoc WriteSerialiser framing exactly.
 // Invariant: each chunk begins at an offset aligned to kRdcChunkAlignment (64 bytes),
 // so standalone chunk ByteStreams (starting at offset 0) can be concatenated directly
 // into the FrameCapture section stream without breaking internal 64-byte alignment.
@@ -185,7 +185,7 @@ public:
 
     // Writes a complete .rdc file to disk with the given FrameCapture chunk stream.
     // Supports LZ4 streaming compression (SectionFlags::LZ4Compressed, 1 MiB blocks)
-    // matching RenderDoc / RenderDuck's lz4io.cpp exactly.
+    // matching RenderDoc's lz4io.cpp exactly.
     static bool WriteD3D11CaptureFile(const std::wstring& filePath,
                                       const uint8_t* frameCaptureData,
                                       size_t frameCaptureSize,
@@ -245,4 +245,4 @@ uint32_t GetDxgiByteSize(uint32_t width, uint32_t height, uint32_t depth,
                          DXGI_FORMAT fmt, uint32_t mip);
 uint32_t GetDxgiRowPitch(uint32_t width, DXGI_FORMAT fmt, uint32_t mip);
 
-} // namespace rd
+} // namespace dcf

@@ -4,8 +4,8 @@
 #include <cstring>
 #include <string>
 
-#define RIDERDUCK_PLATFORM_WIN32
-#include "api/replay/riderduck_replay.h"
+#define RENDERDOC_PLATFORM_WIN32
+#include "api/replay/renderdoc_replay.h"
 
 REPLAY_PROGRAM_MARKER()
 
@@ -68,15 +68,15 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Ensure riderduck.dll directory is searchable if invoked from anywhere
+    // Ensure renderdoc.dll directory is searchable if invoked from anywhere
     GlobalEnvironment env = {};
     rdcarray<rdcstr> args;
-    RIDERDUCK_InitialiseReplay(env, args);
+    RENDERDOC_InitialiseReplay(env, args);
 
-    ICaptureFile* cap = RIDERDUCK_OpenCaptureFile();
+    ICaptureFile* cap = RENDERDOC_OpenCaptureFile();
     if (!cap) {
-        std::printf("[FAIL] RIDERDUCK_OpenCaptureFile returned NULL\n");
-        RIDERDUCK_ShutdownReplay();
+        std::printf("[FAIL] RENDERDOC_OpenCaptureFile returned NULL\n");
+        RENDERDOC_ShutdownReplay();
         return 2;
     }
 
@@ -85,7 +85,7 @@ int main(int argc, char** argv) {
         std::printf("[FAIL] OpenFile('%s') failed (code=%d): %s\n",
                     rdcPath, static_cast<int>(openRes.code), (openRes.internal_msg ? openRes.internal_msg->c_str() : ""));
         cap->Shutdown();
-        RIDERDUCK_ShutdownReplay();
+        RENDERDOC_ShutdownReplay();
         return 3;
     }
 
@@ -102,15 +102,15 @@ int main(int argc, char** argv) {
         std::printf("[FAIL] OpenCapture (GPU replay) failed (code=%d): %s\n",
                     static_cast<int>(replayRes.code), (replayRes.internal_msg ? replayRes.internal_msg->c_str() : ""));
         rdcstr logText;
-        RIDERDUCK_GetLogFileContents(0, logText);
+        RENDERDOC_GetLogFileContents(0, logText);
         if (!logText.empty()) {
-            std::printf("--- RenderDuck Replay Log ---\n%s\n-----------------------------\n", logText.c_str());
+            std::printf("--- RenderDoc Replay Log ---\n%s\n----------------------------\n", logText.c_str());
         }
         cap->Shutdown();
-        RIDERDUCK_ShutdownReplay();
+        RENDERDOC_ShutdownReplay();
         return 4;
     }
-    std::printf("[OK] GPU Replay initialized cleanly via RenderDuck v1.44!\n");
+    std::printf("[OK] GPU Replay initialized cleanly via RenderDoc!\n");
 
     const SDFile& sdfile = ctrl->GetStructuredFile();
     const rdcarray<ActionDescription>& roots = ctrl->GetRootActions();
@@ -186,7 +186,7 @@ int main(int argc, char** argv) {
 
     ctrl->Shutdown();
     cap->Shutdown();
-    RIDERDUCK_ShutdownReplay();
+    RENDERDOC_ShutdownReplay();
 
     std::printf("=== RDC GPU REPLAY VERIFICATION PASSED ===\n");
     return 0;

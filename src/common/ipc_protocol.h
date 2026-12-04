@@ -3,16 +3,16 @@
 #include <windows.h>
 #include <cstdint>
 
-namespace rd_drv {
+namespace dcf_drv {
 
-static constexpr uint32_t kSharedMagic   = 0x52444431u; // 'RDD1'
+static constexpr uint32_t kSharedMagic   = 0x31464344u; // 'DCF1'
 static constexpr uint32_t kSharedVersion = 1u;
 static constexpr uint32_t kMaxWhitelist  = 32u;
 static constexpr uint32_t kMaxExeNameLen = 64u;
 static constexpr uint32_t kMaxPathLen    = 260u;
 static constexpr uint32_t kMaxProcs      = 64u;
 
-static constexpr const wchar_t* kSharedMemName = L"Local\\RdDrvSharedCtl_v1";
+static constexpr const wchar_t* kSharedMemName = L"Local\\DcfSharedCtl_v1";
 
 enum FilterMode : LONG {
     MODE_DISABLED  = 0,
@@ -41,7 +41,7 @@ struct ActiveProcessEntry {
     wchar_t lastCapturePath[kMaxPathLen];
 };
 
-struct RdDrvSharedControl {
+struct DcfSharedControl {
     uint32_t magic;
     uint32_t version;
     uint32_t structSize;
@@ -60,22 +60,22 @@ struct RdDrvSharedControl {
     ActiveProcessEntry procs[kMaxProcs];
 };
 
-inline bool IsSharedControlValid(const RdDrvSharedControl* ctl) {
+inline bool IsSharedControlValid(const DcfSharedControl* ctl) {
     return ctl != nullptr &&
            ctl->magic == kSharedMagic &&
            ctl->version == kSharedVersion &&
-           ctl->structSize == sizeof(RdDrvSharedControl);
+           ctl->structSize == sizeof(DcfSharedControl);
 }
 
 // ============================================================================
 // Out-of-process RDC streaming ring buffer (Scheme A+)
 // ============================================================================
 
-static constexpr const wchar_t* kDataRingMemName        = L"Local\\RdDrvDataRing_v1";
-static constexpr const wchar_t* kDataRingDataEventName  = L"Local\\RdDrvRingDataReady_v1";
-static constexpr const wchar_t* kDataRingSpaceEventName = L"Local\\RdDrvRingSpaceAvail_v1";
+static constexpr const wchar_t* kDataRingMemName        = L"Local\\DcfDataRing_v1";
+static constexpr const wchar_t* kDataRingDataEventName  = L"Local\\DcfRingDataReady_v1";
+static constexpr const wchar_t* kDataRingSpaceEventName = L"Local\\DcfRingSpaceAvail_v1";
 
-static constexpr uint32_t kDataRingMagic      = 0x52445247u; // 'RDRG'
+static constexpr uint32_t kDataRingMagic      = 0x47524644u; // 'DFRG'
 static constexpr uint32_t kDataRingVersion    = 1u;
 static constexpr uint32_t kDataRingHeaderSize = 4096u;
 static constexpr uint32_t kDataRingCapacity   = 32u * 1024u * 1024u; // 32 MiB circular data region
@@ -91,7 +91,7 @@ enum RingSessionState : LONG {
     RING_DONE_ERR = 5,
 };
 
-struct RdDrvDataRingHeader {
+struct DcfDataRingHeader {
     uint32_t magic;
     uint32_t version;
     uint32_t headerSize;
@@ -115,10 +115,10 @@ struct RdDrvDataRingHeader {
     wchar_t outFilePath[kMaxPathLen];
 };
 
-static_assert(sizeof(RdDrvDataRingHeader) <= kDataRingHeaderSize,
-              "RdDrvDataRingHeader exceeds kDataRingHeaderSize");
+static_assert(sizeof(DcfDataRingHeader) <= kDataRingHeaderSize,
+              "DcfDataRingHeader exceeds kDataRingHeaderSize");
 
-inline bool IsDataRingValid(const RdDrvDataRingHeader* hdr) {
+inline bool IsDataRingValid(const DcfDataRingHeader* hdr) {
     return hdr != nullptr &&
            hdr->magic == kDataRingMagic &&
            hdr->version == kDataRingVersion &&
@@ -126,4 +126,4 @@ inline bool IsDataRingValid(const RdDrvDataRingHeader* hdr) {
            hdr->capacity == kDataRingCapacity;
 }
 
-} // namespace rd_drv
+} // namespace dcf_drv

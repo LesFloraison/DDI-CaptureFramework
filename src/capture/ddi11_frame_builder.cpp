@@ -9,7 +9,7 @@
 #include <algorithm>
 #include <vector>
 
-namespace rd {
+namespace dcf {
 
 namespace {
 
@@ -278,8 +278,8 @@ bool AssembleAndStreamRdcCapture(DeviceContext& dev, std::wstring& outSavedPath)
     RingStreamClient& ring = RingStreamClient::Get();
     const std::wstring exeName = CaptureIpcClient::Get().GetExeName();
     if (!ring.BeginSession(cap.frameNumber, cap.startQpc, timeFreq, exeName.c_str())) {
-        rd_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(), 1, "ddi11cap",
-                         "RingStreamClient::BeginSession failed (is rd_ctl daemon running?)");
+        dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(), 1, "ddi11cap",
+                         "RingStreamClient::BeginSession failed (is dcf_ctl daemon running?)");
         return false;
     }
 
@@ -288,7 +288,7 @@ bool AssembleAndStreamRdcCapture(DeviceContext& dev, std::wstring& outSavedPath)
 
     auto failAbort = [&]() -> bool {
         ring.AbortSession();
-        rd_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(), 1, "ddi11cap",
+        dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(), 1, "ddi11cap",
                          "Streamed RDC capture aborted (sent=%llu bytes)",
                          static_cast<unsigned long long>(totalStreamed));
         return false;
@@ -411,10 +411,10 @@ bool AssembleAndStreamRdcCapture(DeviceContext& dev, std::wstring& outSavedPath)
     d3d11_rdc::WriteCaptureEnd(scratch, dev.immediateContextId);
     if (!FlushScratch(ring, scratch, totalStreamed)) return failAbort();
 
-    // 10. Commit out-of-process LZ4 compression & .rdc write on rd_ctl.exe
+    // 10. Commit out-of-process LZ4 compression & .rdc write on dcf_ctl.exe
     const bool ok = ring.EndSession(outSavedPath);
 
-    rd_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(), ok ? 2 : 1, "ddi11cap",
+    dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(), ok ? 2 : 1, "ddi11cap",
                      "%s RDC '%ls' via ring offload (uncompressed=%llu bytes, resources=%zu, views=%zu, shaders=%zu, initStates=%zu)",
                      ok ? "Streamed" : "FAILED streaming",
                      outSavedPath.c_str(),
@@ -426,4 +426,4 @@ bool AssembleAndStreamRdcCapture(DeviceContext& dev, std::wstring& outSavedPath)
     return ok;
 }
 
-} // namespace rd
+} // namespace dcf

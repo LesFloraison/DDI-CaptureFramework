@@ -28,7 +28,7 @@
 #include <cstdint>
 #include <cstring>
 
-namespace rd {
+namespace dcf {
 namespace ddi_conv {
 
 inline D3D11_USAGE ToD3D11Usage(UINT ddiUsage) {
@@ -356,4 +356,4 @@ inline DXGI_FORMAT ToTypelessFormat(DXGI_FORMAT fmt) {
 }
 
 } // namespace ddi_conv
-} // namespace rd
+} // namespace dcf

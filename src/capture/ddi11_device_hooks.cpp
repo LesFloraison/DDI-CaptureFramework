@@ -11,7 +11,7 @@
 #include <cstring>
 #include <vector>
 
-namespace rd {
+namespace dcf {
 namespace {
 
 struct ScopedCtxLock {
@@ -310,7 +310,7 @@ VOID APIENTRY Hook_CreateResource(D3D10DDI_HDEVICE hDev,
     }
 
     // Track if created mid-capture-frame
-    if (dev->captureState == rd_drv::CAP_RECORDING) {
+    if (dev->captureState == dcf_drv::CAP_RECORDING) {
         rec->createdAtCaptureEpoch = dev->captureEpoch;
         // If a non-immutable texture was created with pInitialDataUP mid-frame, save its initial subresources
         if (pCreate->pInitialDataUP != nullptr && rec->usage != D3D11_USAGE_IMMUTABLE &&
@@ -2081,7 +2081,7 @@ VOID APIENTRY Hook_ResourceCopy(D3D10DDI_HDEVICE hDev, D3D10DDI_HRESOURCE hDst, 
             IsCalledFromDxgiDll()) {
             if (!dev->seenCrossAdapterCopyPresent) {
                 dev->seenCrossAdapterCopyPresent = true;
-                rd_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(), 2, "ddi11cap",
+                dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(), 2, "ddi11cap",
                                  "MSHybrid cross-adapter Present detected via ResourceCopy (src=%llu -> dst=%llu)",
                                  static_cast<unsigned long long>(src->id),
                                  static_cast<unsigned long long>(dst->id));
@@ -2132,7 +2132,7 @@ VOID APIENTRY Hook_ResourceCopyRegion(D3D10DDI_HDEVICE hDev,
             IsCalledFromDxgiDll()) {
             if (!dev->seenCrossAdapterCopyPresent) {
                 dev->seenCrossAdapterCopyPresent = true;
-                rd_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(), 2, "ddi11cap",
+                dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(), 2, "ddi11cap",
                                  "MSHybrid cross-adapter Present detected via ResourceCopyRegion (src=%llu -> dst=%llu)",
                                  static_cast<unsigned long long>(src->id),
                                  static_cast<unsigned long long>(dst->id));
@@ -2528,7 +2528,7 @@ void HandleUnmapCommon(DeviceContext& dev, PFND3D10DDI_RESOURCEUNMAP origUnmap,
                                           diffStart, diffEnd, dataPtr);
                 }
             } else if (dev.IsRecording() && info.recordedMapChunk && res && info.mappedPtr && info.subresByteSize > 0) {
-                // Non-buffer (dynamic/staging texture) map: RenderDuck's MapIntercept::CopyToD3D
+                // Non-buffer (dynamic/staging texture) map: RenderDoc's MapIntercept::CopyToD3D
                 // expects tightly packed rows (app.RowPitch) and re-expands to replay d3d.RowPitch.
                 std::vector<uint8_t> tightBuf;
                 uint32_t tightRow = 0, tightSlice = 0;
@@ -2793,7 +2793,7 @@ void OnBeforeRealPresent(DeviceContext& dev, void* hSurfaceDrv,
         dev.hasCommandsSincePresent = false;
         dev.swapCandidateWrittenSincePresent = false;
 
-        if (dev.captureState != rd_drv::CAP_RECORDING) {
+        if (dev.captureState != dcf_drv::CAP_RECORDING) {
             return;
         }
 
@@ -2807,19 +2807,19 @@ void OnBeforeRealPresent(DeviceContext& dev, void* hSurfaceDrv,
 
         SnapshotReadOnlyReferencedAtCaptureEnd(dev);
 
-        dev.captureState = rd_drv::CAP_FLUSHING;
-        CaptureIpcClient::Get().SetCaptureState(rd_drv::CAP_FLUSHING);
+        dev.captureState = dcf_drv::CAP_FLUSHING;
+        CaptureIpcClient::Get().SetCaptureState(dcf_drv::CAP_FLUSHING);
 
         std::wstring outPath;
         const bool ok = AssembleAndStreamRdcCapture(dev, outPath);
 
         dev.activeCap.Reset(0, 0);
-        dev.captureState = rd_drv::CAP_IDLE;
+        dev.captureState = dcf_drv::CAP_IDLE;
 
         if (ok) {
             CaptureIpcClient::Get().RecordCaptureSaved(outPath);
         } else {
-            CaptureIpcClient::Get().SetCaptureState(rd_drv::CAP_ERROR);
+            CaptureIpcClient::Get().SetCaptureState(dcf_drv::CAP_ERROR);
         }
     }
 }
@@ -2828,7 +2828,7 @@ void OnAfterRealPresent(DeviceContext& dev) {
     ScopedCtxLock lock(&dev.ctxLock);
     ++dev.frameCounter;
 
-    if (dev.captureState != rd_drv::CAP_IDLE) {
+    if (dev.captureState != dcf_drv::CAP_IDLE) {
         return;
     }
 
@@ -2838,14 +2838,14 @@ void OnAfterRealPresent(DeviceContext& dev) {
         dev.activeCap.startState = dev.liveState;
         dev.MarkSnapshotReferenced(dev.activeCap.startState);
 
-        dev.captureState = rd_drv::CAP_RECORDING;
-        CaptureIpcClient::Get().SetCaptureState(rd_drv::CAP_RECORDING);
+        dev.captureState = dcf_drv::CAP_RECORDING;
+        CaptureIpcClient::Get().SetCaptureState(dcf_drv::CAP_RECORDING);
 
         // Immediately snapshot any write targets already bound across the Present boundary
         EnsureBoundWriteTargetsSnapshotted(dev, false);
         EnsureBoundWriteTargetsSnapshotted(dev, true);
 
-        rd_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(), 2, "ddi11cap",
+        dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(), 2, "ddi11cap",
                          "Started capturing frame #%u (device=%p)",
                          dev.activeCap.frameNumber, dev.hDrvDevice);
     }
@@ -3153,4 +3153,4 @@ void InstallDxgiHooks(DeviceContext& dev, DXGI1_6_1_DDI_BASE_FUNCTIONS* g) {
 #undef HOOK_DXGI
 }
 
-} // namespace rd
+} // namespace dcf

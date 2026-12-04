@@ -13,8 +13,8 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID lpReserved) {
         DisableThreadLibraryCalls(hModule);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (lpReserved == nullptr) {
-            rd::RingStreamClient::Get().Shutdown();
-            rd::CaptureIpcClient::Get().Shutdown();
+            dcf::RingStreamClient::Get().Shutdown();
+            dcf::CaptureIpcClient::Get().Shutdown();
         }
     }
     return TRUE;

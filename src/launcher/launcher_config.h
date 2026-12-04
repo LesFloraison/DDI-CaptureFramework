@@ -6,14 +6,14 @@
 #include <string>
 #include <vector>
 
-namespace rd_launcher {
+namespace dcf_launcher {
 
 struct TargetPreset {
     std::wstring name;
     std::wstring exePath;
     std::wstring args;
     std::wstring workDir;
-    int          filterMode         = rd_drv::MODE_WHITELIST;
+    int          filterMode         = dcf_drv::MODE_WHITELIST;
     std::wstring whitelistCsv;
     bool         forceNvidiaGpuPref = true;
 };
@@ -35,4 +35,4 @@ void SeedDefaultPresets(const std::wstring& repoRoot, LauncherSettings& settings
 bool LoadSettings(const std::wstring& iniPath, const std::wstring& repoRoot, LauncherSettings& out);
 bool SaveSettings(const std::wstring& iniPath, const LauncherSettings& settings);
 
-} // namespace rd_launcher
+} // namespace dcf_launcher

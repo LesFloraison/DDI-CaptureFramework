@@ -11,7 +11,7 @@
 #include <memory>
 #include <sstream>
 
-namespace rd_launcher {
+namespace dcf_launcher {
 namespace {
 
 constexpr UINT_PTR kTimerFastPollId   = 1;
@@ -63,7 +63,32 @@ struct BgTaskArgs {
     int          kind      = 0;
     std::wstring repoRoot;
     std::wstring param;
+    std::wstring extraDir;
 };
+
+std::wstring ResolveRenderDocBinDir(const std::wstring& viewerExePath) {
+    if (!viewerExePath.empty()) {
+        size_t slash = viewerExePath.find_last_of(L"\\/");
+        if (slash != std::wstring::npos && slash > 0) {
+            return viewerExePath.substr(0, slash);
+        }
+    }
+    wchar_t envBuf[MAX_PATH] = {};
+    DWORD envLen = GetEnvironmentVariableW(L"RENDERDOC_DIR", envBuf, MAX_PATH);
+    if (envLen > 0 && envLen < MAX_PATH) {
+        return envBuf;
+    }
+    wchar_t pfBuf[MAX_PATH] = {};
+    DWORD pfLen = GetEnvironmentVariableW(L"ProgramFiles", pfBuf, MAX_PATH);
+    if (pfLen > 0 && pfLen < MAX_PATH) {
+        std::wstring cand = std::wstring(pfBuf) + L"\\RenderDoc";
+        DWORD attr = GetFileAttributesW(cand.c_str());
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            return cand;
+        }
+    }
+    return {};
+}
 
 struct TaskDoneMsg {
     int  kind     = 0;
@@ -94,13 +119,13 @@ std::wstring FormatBytesHuman(uint64_t bytes) {
     return buf;
 }
 
-std::wstring StateToDisplay(rd_drv::CaptureState st) {
+std::wstring StateToDisplay(dcf_drv::CaptureState st) {
     switch (st) {
-        case rd_drv::CAP_IDLE:      return L"Idle";
-        case rd_drv::CAP_ARMED:     return L"Armed";
-        case rd_drv::CAP_RECORDING: return L"Recording";
-        case rd_drv::CAP_FLUSHING:  return L"Flushing";
-        case rd_drv::CAP_ERROR:     return L"Error";
+        case dcf_drv::CAP_IDLE:      return L"Idle";
+        case dcf_drv::CAP_ARMED:     return L"Armed";
+        case dcf_drv::CAP_RECORDING: return L"Recording";
+        case dcf_drv::CAP_FLUSHING:  return L"Flushing";
+        case dcf_drv::CAP_ERROR:     return L"Error";
         default:                    return L"Unknown";
     }
 }
@@ -322,8 +347,8 @@ LauncherApp::~LauncherApp() {
 bool LauncherApp::Create() {
     if (!FindRepoRoot(repoRoot_)) {
         MessageBoxW(nullptr,
-                    L"Could not locate renderduck_drv repository root (missing scripts\\enable_proxy.ps1).",
-                    L"RenderDuck Driver Launcher", MB_ICONERROR | MB_OK);
+                    L"Could not locate repository root (missing scripts\\enable_proxy.ps1).",
+                    L"DDI-CaptureFramework Launcher", MB_ICONERROR | MB_OK);
         return false;
     }
 
@@ -331,7 +356,7 @@ bool LauncherApp::Create() {
     GetModuleFileNameW(nullptr, exeDir, MAX_PATH);
     wchar_t* slash = wcsrchr(exeDir, L'\\');
     if (slash) *slash = L'\0';
-    iniPath_ = std::wstring(exeDir) + L"\\rd_launcher_presets.ini";
+    iniPath_ = std::wstring(exeDir) + L"\\dcf_launcher_presets.ini";
 
     LoadSettings(iniPath_, repoRoot_, settings_);
 
@@ -342,7 +367,7 @@ bool LauncherApp::Create() {
     wc.hCursor       = LoadCursorW(nullptr, IDC_ARROW);
     wc.hIcon         = LoadIconW(nullptr, IDI_APPLICATION);
     wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-    wc.lpszClassName = L"RenderDuckDrvLauncherWnd";
+    wc.lpszClassName = L"DcfLauncherWnd";
     if (!RegisterClassExW(&wc)) {
         return false;
     }
@@ -359,7 +384,7 @@ bool LauncherApp::Create() {
     hwnd_ = CreateWindowExW(
         0,
         wc.lpszClassName,
-        L"renderduck_drv Launcher (Single nvldumdx.dll + 32 MiB Ring Offload)",
+        L"DDI-CaptureFramework Launcher (Single nvldumdx.dll + 32 MiB Ring Offload)",
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         CW_USEDEFAULT, CW_USEDEFAULT, winW, winH,
         nullptr, nullptr, hInst_, this);
@@ -728,7 +753,7 @@ void LauncherApp::LoadUiFromSettings() {
     SetWindowTextW(edtWorkDir_,   p ? p->workDir.c_str() : L"");
     SetWindowTextW(edtWhitelist_, p ? p->whitelistCsv.c_str() : L"");
     SendMessageW(cmbMode_, CB_SETCURSEL,
-                 (p && p->filterMode == rd_drv::MODE_WILDCARD) ? 1 : 0, 0);
+                 (p && p->filterMode == dcf_drv::MODE_WILDCARD) ? 1 : 0, 0);
     SendMessageW(chkForceNvidia_, BM_SETCHECK,
                  (!p || p->forceNvidiaGpuPref) ? BST_CHECKED : BST_UNCHECKED, 0);
 
@@ -753,8 +778,8 @@ void LauncherApp::SyncSettingsFromUi() {
         p->workDir            = GetWindowTextStr(edtWorkDir_);
         p->whitelistCsv       = GetWindowTextStr(edtWhitelist_);
         p->filterMode         = (SendMessageW(cmbMode_, CB_GETCURSEL, 0, 0) == 1)
-                                    ? rd_drv::MODE_WILDCARD
-                                    : rd_drv::MODE_WHITELIST;
+                                    ? dcf_drv::MODE_WILDCARD
+                                    : dcf_drv::MODE_WHITELIST;
         p->forceNvidiaGpuPref = (SendMessageW(chkForceNvidia_, BM_GETCHECK, 0, 0) == BST_CHECKED);
     }
 
@@ -1031,7 +1056,7 @@ void LauncherApp::OnBrowseOutputDir() {
 void LauncherApp::OnBrowseViewerExe() {
     std::wstring path;
     if (BrowseOpenFile(hwnd_, L"Viewer Executables (*.exe)\0*.exe\0All Files (*.*)\0*.*\0",
-                        L"Select RenderDuck / RenderDoc GUI Executable", path)) {
+                        L"Select RenderDoc GUI Executable (qrenderdoc.exe)", path)) {
         SetWindowTextW(edtViewer_, path.c_str());
         SyncSettingsFromUi();
     }
@@ -1057,7 +1082,9 @@ bool LauncherApp::StartBgTask(BgTaskKind kind, const std::wstring& param) {
         hWorkerThread_ = nullptr;
     }
 
-    auto* args = new BgTaskArgs{ hwnd_, static_cast<int>(kind), repoRoot_, param };
+    const std::wstring viewerPath = GetWindowTextStr(edtViewer_);
+    auto* args = new BgTaskArgs{ hwnd_, static_cast<int>(kind), repoRoot_, param,
+                                 ResolveRenderDocBinDir(viewerPath) };
     SetBusyState(true);
     hWorkerThread_ = CreateThread(nullptr, 0, BgWorkerProc, args, 0, nullptr);
     if (!hWorkerThread_) {
@@ -1089,13 +1116,17 @@ DWORD WINAPI LauncherApp::BgWorkerProc(LPVOID param) {
         rc = RunPowerShellScript(args->repoRoot + L"\\scripts\\install_boot_rollback.ps1", L"", logFn);
     } else if (kind == BgTaskKind::VerifyRdc) {
         std::wstring rdcVerify = args->repoRoot + L"\\build\\Release\\rdc_verify.exe";
-        std::wstring rdBinDir  = args->repoRoot + L"\\RenderDuck\\x64\\Release";
-        std::wstring pngOut    = args->param;
-        size_t dot = pngOut.find_last_of(L'.');
-        if (dot != std::wstring::npos) pngOut.replace(dot, std::wstring::npos, L".png");
-        else pngOut += L".png";
-        std::wstring cmdArgs = L"\"" + args->param + L"\" --validate --save-png \"" + pngOut + L"\"";
-        rc = RunProcessCaptureOutput(rdcVerify, cmdArgs, rdBinDir, logFn);
+        if (GetFileAttributesW(rdcVerify.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            logFn(L"[WARN] rdc_verify.exe not found (optional target; configure CMake with -DRENDERDOC_REPLAY_DIR=<RenderDocDir> to build it).");
+            rc = 2;
+        } else {
+            std::wstring pngOut = args->param;
+            size_t dot = pngOut.find_last_of(L'.');
+            if (dot != std::wstring::npos) pngOut.replace(dot, std::wstring::npos, L".png");
+            else pngOut += L".png";
+            std::wstring cmdArgs = L"\"" + args->param + L"\" --validate --save-png \"" + pngOut + L"\"";
+            rc = RunProcessCaptureOutput(rdcVerify, cmdArgs, args->extraDir, logFn);
+        }
     }
 
     if (args->hwnd && IsWindow(args->hwnd)) {
@@ -1127,7 +1158,7 @@ void LauncherApp::OnDisableProxy() {
 }
 
 void LauncherApp::OnInstallBootRollback() {
-    AppendLog(L"Installing SYSTEM boot-time failsafe rollback task (RenderDuckDrv_BootRestoreUMD)...");
+    AppendLog(L"Installing SYSTEM boot-time failsafe rollback task (DCF_BootRestoreUMD)...");
     StartBgTask(BgTaskKind::InstallBootRollback);
 }
 
@@ -1291,18 +1322,18 @@ LRESULT LauncherApp::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             CreateControls();
             LoadUiFromSettings();
 
-            auto captureCb = [hwnd = hwnd_](const rd_ctl::CaptureCompletedEvent& ev) {
+            auto captureCb = [hwnd = hwnd_](const dcf_ctl::CaptureCompletedEvent& ev) {
                 if (hwnd && IsWindow(hwnd)) {
-                    auto* copy = new rd_ctl::CaptureCompletedEvent(ev);
+                    auto* copy = new dcf_ctl::CaptureCompletedEvent(ev);
                     if (!PostMessageW(hwnd, WM_APP_CAPTURE_EVENT, 0, reinterpret_cast<LPARAM>(copy))) {
                         delete copy;
                     }
                 }
             };
             if (!host_.Start(settings_, GetActivePresetMutable(), captureCb)) {
-                AppendLog(L"[ERROR] Failed to initialize Local\\RdDrvSharedCtl_v1 or 32 MiB Ring Sink!");
+                AppendLog(L"[ERROR] Failed to initialize Local\\DcfSharedCtl_v1 or 32 MiB Ring Sink!");
             } else {
-                AppendLog(L"Hosted control plane (Local\\RdDrvSharedCtl_v1) + 32 MiB Ring Sink (Local\\RdDrvDataRing_v1).");
+                AppendLog(L"Hosted control plane (Local\\DcfSharedCtl_v1) + 32 MiB Ring Sink (Local\\DcfDataRing_v1).");
             }
 
             RefreshHealth(true);
@@ -1389,15 +1420,15 @@ LRESULT LauncherApp::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
                     AppendLog(L"[ERROR] Aborted target launch because enabling Slot [2] proxy failed.");
                 }
             } else if (kind == BgTaskKind::VerifyRdc) {
-                AppendLog(rc == 0 ? L"[OK] RenderDuck rdc_verify --validate PASSED!"
-                                  : L"[FAIL] RenderDuck rdc_verify exited with code " + std::to_wstring(rc));
+                AppendLog(rc == 0 ? L"[OK] RenderDoc rdc_verify --validate PASSED!"
+                                  : L"[FAIL] RenderDoc rdc_verify exited with code " + std::to_wstring(rc));
             }
             return 0;
         }
 
         case WM_APP_CAPTURE_EVENT: {
-            std::unique_ptr<rd_ctl::CaptureCompletedEvent> ev(
-                reinterpret_cast<rd_ctl::CaptureCompletedEvent*>(lp));
+            std::unique_ptr<dcf_ctl::CaptureCompletedEvent> ev(
+                reinterpret_cast<dcf_ctl::CaptureCompletedEvent*>(lp));
             if (!ev) return 0;
 
             if (ev->success) {
@@ -1509,4 +1540,4 @@ LRESULT LauncherApp::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd_, msg, wp, lp);
 }
 
-} // namespace rd_launcher
+} // namespace dcf_launcher

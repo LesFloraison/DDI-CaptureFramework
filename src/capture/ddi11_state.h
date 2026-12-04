@@ -13,7 +13,7 @@
 #include <unordered_set>
 #include <vector>
 
-namespace rd {
+namespace dcf {
 
 // ============================================================================
 // Side-Map Records (keyed by raw NVIDIA pDrvPrivate; pDrvPrivate NEVER replaced)
@@ -312,7 +312,7 @@ struct DeviceContext {
     // Frame & Capture state machine
     uint64_t                frameCounter       = 0;
     uint64_t                captureEpoch       = 0;
-    rd_drv::CaptureState    captureState       = rd_drv::CAP_IDLE;
+    dcf_drv::CaptureState    captureState       = dcf_drv::CAP_IDLE;
     uint32_t                nextSwapBufIdx     = 0;
     bool                    seenRealDxgiPresent = false;
     bool                    seenCrossAdapterCopyPresent = false;
@@ -329,7 +329,7 @@ struct DeviceContext {
 
     ResourceId AllocId() { return nextResourceId.fetch_add(1, std::memory_order_relaxed); }
 
-    bool IsRecording() const { return captureState == rd_drv::CAP_RECORDING; }
+    bool IsRecording() const { return captureState == dcf_drv::CAP_RECORDING; }
 
     // Reference tracking during active capture (caller holds ctxLock; acquires objLock briefly)
     void MarkReferencedResource(const std::shared_ptr<ResourceRecord>& rec);
@@ -399,4 +399,4 @@ inline uint64_t MakeMapKey(void* drvPrivate, UINT subresource) {
 bool ResolveInputLayoutAgainstVS(InputLayoutRecord& layout, const ShaderRecord* vs);
 void EnsureInputLayoutFallbackResolved(InputLayoutRecord& layout);
 
-} // namespace rd
+} // namespace dcf

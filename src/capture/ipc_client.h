@@ -6,9 +6,9 @@
 #include <cstdint>
 #include <string>
 
-namespace rd {
+namespace dcf {
 
-// Manages this process's registration and trigger polling against Local\RdDrvSharedCtl_v1.
+// Manages this process's registration and trigger polling against Local\DcfSharedCtl_v1.
 class CaptureIpcClient {
 public:
     static CaptureIpcClient& Get();
@@ -21,7 +21,7 @@ public:
     // and returns true if a new capture trigger (per-process or global) arrived.
     bool PollTriggerOnPresent(uint64_t frameCount);
 
-    void SetCaptureState(rd_drv::CaptureState st);
+    void SetCaptureState(dcf_drv::CaptureState st);
     void RecordCaptureSaved(const std::wstring& fullPath);
 
     std::wstring GetCaptureDir();
@@ -39,12 +39,12 @@ private:
 
     SRWLOCK                     lock_                    = SRWLOCK_INIT;
     HANDLE                      hMap_                    = nullptr;
-    rd_drv::RdDrvSharedControl* ctl_                     = nullptr;
+    dcf_drv::DcfSharedControl* ctl_                     = nullptr;
     int                         slotIdx_                 = -1;
     LONG                        lastSeenTriggerSeq_      = 0;
     LONG                        lastSeenGlobalTrigger_   = 0;
     DWORD                       pid_                     = 0;
-    wchar_t                     exeName_[rd_drv::kMaxExeNameLen] = {};
+    wchar_t                     exeName_[dcf_drv::kMaxExeNameLen] = {};
 };
 
-} // namespace rd
+} // namespace dcf

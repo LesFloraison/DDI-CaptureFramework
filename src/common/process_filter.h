@@ -5,7 +5,7 @@
 #include <cwchar>
 #include "ipc_protocol.h"
 
-namespace rd_drv {
+namespace dcf_drv {
 
 inline void GetCurrentExeBasenameLower(wchar_t* outBuf, size_t outCap) {
     if (!outBuf || outCap == 0) return;
@@ -85,11 +85,10 @@ inline bool IsWildcardSkippedProcess(const wchar_t* exeLower) {
         L"code.exe",
         L"antigravity.exe",
         L"windowsterminal.exe",
-        L"qriderduck.exe",
-        L"riderduckcmd.exe",
         L"qrenderdoc.exe",
         L"renderdoccmd.exe",
-        L"rd_ctl.exe",
+        L"dcf_ctl.exe",
+        L"dcf_launcher.exe",
         L"rdc_verify.exe",
         L"taskmgr.exe",
         L"perfmon.exe",
@@ -102,7 +101,7 @@ inline bool IsWildcardSkippedProcess(const wchar_t* exeLower) {
     return false;
 }
 
-inline bool ShouldAttachCapture(const RdDrvSharedControl* ctl, const wchar_t* exeLower) {
+inline bool ShouldAttachCapture(const DcfSharedControl* ctl, const wchar_t* exeLower) {
     if (!IsSharedControlValid(ctl) || !exeLower || exeLower[0] == L'\0') {
         return false;
     }
@@ -141,4 +140,4 @@ inline bool ShouldAttachCapture(const RdDrvSharedControl* ctl, const wchar_t* ex
     return false;
 }
 
-} // namespace rd_drv
+} // namespace dcf_drv

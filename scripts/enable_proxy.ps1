@@ -74,5 +74,3 @@ if (-not $NoRestartAdapter -and $nonNvGpus) {
         Start-Sleep -Milliseconds 500
     }
 }
-
-Write-Host "Reminder: Run disable_proxy.ps1 immediately after testing, and do not launch online anti-cheat games while enabled." -ForegroundColor Yellow

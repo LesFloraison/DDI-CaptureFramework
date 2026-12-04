@@ -7,7 +7,7 @@
 #include <utility>
 #include <vector>
 
-namespace rd_launcher {
+namespace dcf_launcher {
 
 struct SystemHealthStatus {
     bool         hasActiveIgpu        = false;
@@ -78,4 +78,4 @@ int RunProcessCaptureOutput(const std::wstring& exePath,
 
 bool EmergencyRestoreRegistryNative(const std::wstring& repoRoot, std::wstring& outMsg);
 
-} // namespace rd_launcher
+} // namespace dcf_launcher

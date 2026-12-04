@@ -7,7 +7,7 @@
 #include <cwctype>
 #include <sstream>
 
-namespace rd_launcher {
+namespace dcf_launcher {
 namespace {
 
 constexpr const wchar_t* kDisplayClassRegKey =
@@ -248,9 +248,8 @@ void QueryBootRollbackTask(SystemHealthStatus& st) {
     st.bootRollbackReady = false;
     st.bootRollbackState = L"Unknown";
 
-    std::wstring cmdLine = L"schtasks.exe /Query /TN RenderDuckDrv_BootRestoreUMD /FO LIST";
     std::vector<std::wstring> lines;
-    int rc = RunProcessCaptureOutput(L"schtasks.exe", L"/Query /TN RenderDuckDrv_BootRestoreUMD /FO LIST",
+    int rc = RunProcessCaptureOutput(L"schtasks.exe", L"/Query /TN DCF_BootRestoreUMD /FO LIST",
                                      L"", [&](const std::wstring& ln) { lines.push_back(ln); });
     if (rc != 0) {
         st.bootRollbackReady = false;
@@ -597,4 +596,4 @@ bool EmergencyRestoreRegistryNative(const std::wstring& repoRoot, std::wstring& 
     return true;
 }
 
-} // namespace rd_launcher
+} // namespace dcf_launcher

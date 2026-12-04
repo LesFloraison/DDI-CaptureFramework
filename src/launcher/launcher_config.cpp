@@ -4,7 +4,7 @@
 #include <cwctype>
 #include <sstream>
 
-namespace rd_launcher {
+namespace dcf_launcher {
 namespace {
 
 std::string WideToUtf8(const std::wstring& w) {
@@ -82,34 +82,38 @@ void SeedDefaultPresets(const std::wstring& repoRoot, LauncherSettings& settings
         return;
     }
 
-    const std::wstring gf2Exe = L"D:\\Program Files\\GF2Exilium\\GF2 Game\\GF2_Exilium.exe";
-    if (FileExists(gf2Exe)) {
-        TargetPreset p;
-        p.name               = L"GF2_Exilium";
-        p.exePath            = gf2Exe;
-        p.workDir            = L"D:\\Program Files\\GF2Exilium\\GF2 Game";
-        p.filterMode         = rd_drv::MODE_WHITELIST;
-        p.whitelistCsv       = L"gf2_exilium.exe";
-        p.forceNvidiaGpuPref = true;
-        settings.presets.push_back(std::move(p));
-    }
-
     if (!repoRoot.empty()) {
-        TargetPreset p;
-        p.name               = L"sample_advanced";
-        p.exePath            = repoRoot + L"\\build\\Release\\sample_advanced.exe";
-        p.args               = L"--frames 0";
-        p.workDir            = repoRoot + L"\\build\\Release";
-        p.filterMode         = rd_drv::MODE_WHITELIST;
-        p.whitelistCsv       = L"sample_advanced.exe";
-        p.forceNvidiaGpuPref = true;
-        settings.presets.push_back(std::move(p));
+        const std::wstring relDir = repoRoot + L"\\build\\Release";
+        const std::wstring advExe = relDir + L"\\sample_advanced.exe";
+        if (FileExists(advExe)) {
+            TargetPreset p;
+            p.name               = L"sample_advanced";
+            p.exePath            = advExe;
+            p.args               = L"--frames 0";
+            p.workDir            = relDir;
+            p.filterMode         = dcf_drv::MODE_WHITELIST;
+            p.whitelistCsv       = L"sample_advanced.exe";
+            p.forceNvidiaGpuPref = true;
+            settings.presets.push_back(std::move(p));
+        }
+
+        const std::wstring triExe = relDir + L"\\sample_triangle.exe";
+        if (FileExists(triExe)) {
+            TargetPreset p;
+            p.name               = L"sample_triangle";
+            p.exePath            = triExe;
+            p.workDir            = relDir;
+            p.filterMode         = dcf_drv::MODE_WHITELIST;
+            p.whitelistCsv       = L"sample_triangle.exe";
+            p.forceNvidiaGpuPref = true;
+            settings.presets.push_back(std::move(p));
+        }
     }
 
     if (settings.presets.empty()) {
         TargetPreset p;
         p.name               = L"Default";
-        p.filterMode         = rd_drv::MODE_WHITELIST;
+        p.filterMode         = dcf_drv::MODE_WHITELIST;
         p.forceNvidiaGpuPref = true;
         settings.presets.push_back(std::move(p));
     }
@@ -208,8 +212,8 @@ bool LoadSettings(const std::wstring& iniPath, const std::wstring& repoRoot, Lau
                 currentPreset->workDir = wval;
             } else if (key == "filterMode") {
                 int m = std::atoi(val.c_str());
-                currentPreset->filterMode = (m == rd_drv::MODE_WILDCARD) ? rd_drv::MODE_WILDCARD
-                                                                         : rd_drv::MODE_WHITELIST;
+                currentPreset->filterMode = (m == dcf_drv::MODE_WILDCARD) ? dcf_drv::MODE_WILDCARD
+                                                                         : dcf_drv::MODE_WHITELIST;
             } else if (key == "whitelistCsv") {
                 currentPreset->whitelistCsv = wval;
             } else if (key == "forceNvidiaGpuPref") {
@@ -258,4 +262,4 @@ bool SaveSettings(const std::wstring& iniPath, const LauncherSettings& settings)
     return ok && written == data.size();
 }
 
-} // namespace rd_launcher
+} // namespace dcf_launcher

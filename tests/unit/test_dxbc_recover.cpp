@@ -104,11 +104,11 @@ int main() {
                 vsOrig.size(), psOrig.size());
 
     // 1. Verify our DXBC MD5-variant checksum matches Microsoft's compiler output!
-    if (!rd::VerifyDxbcDigest(vsOrig.data(), vsOrig.size())) {
+    if (!dcf::VerifyDxbcDigest(vsOrig.data(), vsOrig.size())) {
         std::printf("[FAIL] VerifyDxbcDigest failed on VS compiled by d3dcompiler!\n");
         return 2;
     }
-    if (!rd::VerifyDxbcDigest(psOrig.data(), psOrig.size())) {
+    if (!dcf::VerifyDxbcDigest(psOrig.data(), psOrig.size())) {
         std::printf("[FAIL] VerifyDxbcDigest failed on PS compiled by d3dcompiler!\n");
         return 3;
     }
@@ -124,12 +124,12 @@ int main() {
     }
 
     std::vector<uint8_t> vsRecovered, psRecovered;
-    if (!rd::RecoverFullDxbcFromPCode(vsPCode, vsRecovered) || vsRecovered != vsOrig) {
+    if (!dcf::RecoverFullDxbcFromPCode(vsPCode, vsRecovered) || vsRecovered != vsOrig) {
         std::printf("[FAIL] RecoverFullDxbcFromPCode failed for VS (size=%zu vs %zu)\n",
                     vsRecovered.size(), vsOrig.size());
         return 5;
     }
-    if (!rd::RecoverFullDxbcFromPCode(psPCode, psRecovered) || psRecovered != psOrig) {
+    if (!dcf::RecoverFullDxbcFromPCode(psPCode, psRecovered) || psRecovered != psOrig) {
         std::printf("[FAIL] RecoverFullDxbcFromPCode failed for PS (size=%zu vs %zu)\n",
                     psRecovered.size(), psOrig.size());
         return 6;
@@ -137,8 +137,8 @@ int main() {
     std::printf("[OK] Backward scan recovered byte-identical full DXBC (with RDEF/SDBG/ISGN/OSGN)\n");
 
     // 3. Test ISGN parsing for InputLayout semantic resolution
-    std::vector<rd::DxbcSigParam> vsInputs;
-    if (!rd::ParseDxbcInputSignature(vsRecovered.data(), vsRecovered.size(), vsInputs) ||
+    std::vector<dcf::DxbcSigParam> vsInputs;
+    if (!dcf::ParseDxbcInputSignature(vsRecovered.data(), vsRecovered.size(), vsInputs) ||
         vsInputs.size() != 2 ||
         vsInputs[0].semanticName != "POSITION" || vsInputs[0].registerNum != 0 ||
         vsInputs[1].semanticName != "COLOR" || vsInputs[1].registerNum != 1) {
@@ -154,21 +154,21 @@ int main() {
     std::memcpy(isolatedVsCode.data(), vsPCode, vsCodeBytes);
 
     std::vector<uint8_t> shouldFail;
-    if (rd::RecoverFullDxbcFromPCode(isolatedVsCode.data(), shouldFail)) {
+    if (dcf::RecoverFullDxbcFromPCode(isolatedVsCode.data(), shouldFail)) {
         std::printf("[FAIL] Backward scan unexpectedly succeeded on isolated code buffer!\n");
         return 8;
     }
 
-    rd::DxbcSigEntry synthIn[2] = {};
+    dcf::DxbcSigEntry synthIn[2] = {};
     synthIn[0].registerNum = 0; synthIn[0].mask = 0x7; synthIn[0].rwMask = 0x7; synthIn[0].componentType = 3;
     synthIn[1].registerNum = 1; synthIn[1].mask = 0xF; synthIn[1].rwMask = 0xF; synthIn[1].componentType = 3;
-    rd::DxbcSigEntry synthOut[2] = {};
+    dcf::DxbcSigEntry synthOut[2] = {};
     synthOut[0].systemValue = 1; synthOut[0].registerNum = 0; synthOut[0].mask = 0xF; synthOut[0].rwMask = 0x0; synthOut[0].componentType = 3;
     synthOut[1].systemValue = 0; synthOut[1].registerNum = 1; synthOut[1].mask = 0xF; synthOut[1].rwMask = 0x0; synthOut[1].componentType = 3;
 
-    auto synthRes = rd::RecoverOrSynthesizeDxbc(isolatedVsCode.data(), synthIn, 2, synthOut, 2, nullptr, 0);
+    auto synthRes = dcf::RecoverOrSynthesizeDxbc(isolatedVsCode.data(), synthIn, 2, synthOut, 2, nullptr, 0);
     if (synthRes.recoveredOriginal || synthRes.bytecode.empty() ||
-        !rd::VerifyDxbcDigest(synthRes.bytecode.data(), synthRes.bytecode.size())) {
+        !dcf::VerifyDxbcDigest(synthRes.bytecode.data(), synthRes.bytecode.size())) {
         std::printf("[FAIL] SynthesizeDxbcContainer failed or invalid digest!\n");
         return 9;
     }

@@ -2,7 +2,7 @@
 
 #include "capture/ddi11_state.h"
 
-namespace rd {
+namespace dcf {
 
 // Performs pure-DDI staging readback of a live buffer or non-MSAA texture into activeCap.initialResources.
 // Safe against driver errors via pfnSetErrorCb shielding + SEH.
@@ -29,4 +29,4 @@ bool CopySubresourceUpTightly(const ResourceRecord& res, uint32_t subresource,
                               const void* srcPtr, uint32_t srcRowPitch, uint32_t srcDepthPitch,
                               SubresourceBytes& outBytes);
 
-} // namespace rd
+} // namespace dcf

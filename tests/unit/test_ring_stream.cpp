@@ -45,16 +45,16 @@ bool VerifyFileMagicAndSize(const std::wstring& path, uint64_t expectedUncompres
 int main() {
     wchar_t tempDir[MAX_PATH] = {};
     GetTempPathW(MAX_PATH, tempDir);
-    std::wstring outDir = std::wstring(tempDir) + L"rd_ring_test_out";
+    std::wstring outDir = std::wstring(tempDir) + L"dcf_ring_test_out";
     CreateDirectoryW(outDir.c_str(), nullptr);
 
-    rd_drv::RdDrvSharedControl ctl = {};
-    ctl.magic      = rd_drv::kSharedMagic;
-    ctl.version    = rd_drv::kSharedVersion;
+    dcf_drv::DcfSharedControl ctl = {};
+    ctl.magic      = dcf_drv::kSharedMagic;
+    ctl.version    = dcf_drv::kSharedVersion;
     ctl.structSize = sizeof(ctl);
     wcsncpy_s(ctl.captureDir, outDir.c_str(), _TRUNCATE);
 
-    rd_ctl::CaptureRingSink sink;
+    dcf_ctl::CaptureRingSink sink;
     if (!sink.Start(&ctl)) {
         fprintf(stderr, "FAIL: CaptureRingSink::Start failed\n");
         return 1;
@@ -70,7 +70,7 @@ int main() {
         slice[i] = static_cast<uint8_t>((i * 131u + 17u) & 0xFFu);
     }
 
-    auto& client = rd::RingStreamClient::Get();
+    auto& client = dcf::RingStreamClient::Get();
     if (!client.BeginSession(77, 123456ULL, 1000.0, L"test_ring_stream.exe")) {
         fprintf(stderr, "FAIL: RingStreamClient::BeginSession failed\n");
         sink.Stop();

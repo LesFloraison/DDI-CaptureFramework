@@ -4,7 +4,7 @@
 #include <cstdio>
 #include <cstring>
 
-namespace rd {
+namespace dcf {
 
 thread_local bool    tls_inInternalDdiCall = false;
 thread_local bool    tls_suppressSetError  = false;
@@ -464,4 +464,4 @@ void EnsureInputLayoutFallbackResolved(InputLayoutRecord& layout) {
     }
 }
 
-} // namespace rd
+} // namespace dcf

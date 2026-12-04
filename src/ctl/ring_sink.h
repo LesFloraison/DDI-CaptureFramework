@@ -7,7 +7,7 @@
 #include <functional>
 #include <string>
 
-namespace rd_ctl {
+namespace dcf_ctl {
 
 struct CaptureCompletedEvent {
     bool         success     = false;
@@ -23,8 +23,8 @@ struct CaptureCompletedEvent {
 
 using CaptureEventCallback = std::function<void(const CaptureCompletedEvent&)>;
 
-// Out-of-process capture sink running inside rd_ctl.exe or rd_launcher.exe.
-// Receives raw aligned D3D11 RDC chunks over Local\RdDrvDataRing_v1, performs
+// Out-of-process capture sink running inside dcf_ctl.exe or dcf_launcher.exe.
+// Receives raw aligned D3D11 RDC chunks over Local\DcfDataRing_v1, performs
 // 1 MiB streaming LZ4 compression, and writes the .rdc file to disk.
 class CaptureRingSink {
 public:
@@ -35,7 +35,7 @@ public:
     CaptureRingSink& operator=(const CaptureRingSink&) = delete;
 
     void SetEventCallback(CaptureEventCallback cb);
-    bool Start(const rd_drv::RdDrvSharedControl* ctl);
+    bool Start(const dcf_drv::DcfSharedControl* ctl);
     void Stop();
     bool IsRunning() const { return InterlockedCompareExchange(&running_, 0, 0) != 0; }
 
@@ -46,13 +46,13 @@ private:
     void NotifyEvent(const CaptureCompletedEvent& ev);
     std::wstring BuildOutputFilePath(DWORD pid, uint32_t frameNumber, const wchar_t* exeName) const;
 
-    const rd_drv::RdDrvSharedControl* ctl_          = nullptr;
+    const dcf_drv::DcfSharedControl* ctl_          = nullptr;
     HANDLE                            hMap_         = nullptr;
     HANDLE                            hDataEvent_   = nullptr;
     HANDLE                            hSpaceEvent_  = nullptr;
     HANDLE                            hThread_      = nullptr;
     uint8_t*                          base_         = nullptr;
-    rd_drv::RdDrvDataRingHeader*      hdr_          = nullptr;
+    dcf_drv::DcfDataRingHeader*      hdr_          = nullptr;
     uint8_t*                          dataBase_     = nullptr;
     volatile LONG                     stopRequested_= 0;
     mutable volatile LONG             running_      = 0;
@@ -60,4 +60,4 @@ private:
     CaptureEventCallback              eventCallback_;
 };
 
-} // namespace rd_ctl
+} // namespace dcf_ctl

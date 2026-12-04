@@ -7,7 +7,7 @@
 
 #include <cstring>
 
-namespace rd {
+namespace dcf {
 namespace {
 
 HRESULT APIENTRY Hook_GetSupportedVersions(D3D10DDI_HADAPTER hAdapter,
@@ -80,7 +80,7 @@ HRESULT APIENTRY Hook_CreateDevice(D3D10DDI_HADAPTER hAdapter,
     const UINT major  = (iface >> 16) & 0xFFFFu;
     const UINT minor  = iface & 0xFFFFu;
 
-    rd_drv::DebugLog(logLvl, 2, "ddi11cap",
+    dcf_drv::DebugLog(logLvl, 2, "ddi11cap",
                      "CreateDevice called: Interface=0x%08X (major=%u, minor=%u), Version=0x%08X, Flags=0x%X",
                      iface, major, minor,
                      pCreateData ? pCreateData->Version : 0,
@@ -90,7 +90,7 @@ HRESULT APIENTRY Hook_CreateDevice(D3D10DDI_HADAPTER hAdapter,
     if (!pCreateData || !pCreateData->hDrvDevice.pDrvPrivate ||
         major != D3D11_DDI_MAJOR_VERSION || minor < D3DWDDM2_6_DDI_MINOR_VERSION ||
         !pCreateData->pWDDM2_6DeviceFuncs) {
-        rd_drv::DebugLog(logLvl, 1, "ddi11cap",
+        dcf_drv::DebugLog(logLvl, 1, "ddi11cap",
                          "Passing through unsupported DDI device Interface=0x%08X without capture hooks",
                          iface);
         return rec->origAdapterFuncs.pfnCreateDevice(hAdapter, pCreateData);
@@ -111,7 +111,7 @@ HRESULT APIENTRY Hook_CreateDevice(D3D10DDI_HADAPTER hAdapter,
     dev->initParams.numFeatureLevels   = 2;
     dev->initParams.featureLevels[0]   = D3D_FEATURE_LEVEL_11_1;
     dev->initParams.featureLevels[1]   = D3D_FEATURE_LEVEL_11_0;
-    dev->initParams.adapterDescription = "NVIDIA GPU (RenderDuck Driver-Native DDI11)";
+    dev->initParams.adapterDescription = "NVIDIA GPU (DDI-CaptureFramework DDI11)";
     dev->initParams.vendorId           = 0x10DEu;
 
     // Wrap pWDDM2_6UMCallbacks to shield pfnSetErrorCb during internal staging readbacks
@@ -132,7 +132,7 @@ HRESULT APIENTRY Hook_CreateDevice(D3D10DDI_HADAPTER hAdapter,
     pCreateData->pWDDM2_6UMCallbacks = origUmCbPtr;
 
     if (FAILED(hr)) {
-        rd_drv::DebugLog(logLvl > 1 ? logLvl : 1, 1, "ddi11cap",
+        dcf_drv::DebugLog(logLvl > 1 ? logLvl : 1, 1, "ddi11cap",
                          "orig CreateDevice failed (hr=0x%08X, Interface=0x%08X)",
                          static_cast<unsigned>(hr), iface);
         DdiRegistry::Get().UnregisterDevice(dev->hDrvDevice);
@@ -152,7 +152,7 @@ HRESULT APIENTRY Hook_CreateDevice(D3D10DDI_HADAPTER hAdapter,
 
     CaptureIpcClient::Get().EnsureConnected();
 
-    rd_drv::DebugLog(logLvl, 2, "ddi11cap",
+    dcf_drv::DebugLog(logLvl, 2, "ddi11cap",
                      "Hooked D3D11 WDDM2.6 device=%p (dxgi6_1=%p, ctxId=%llu)",
                      dev->hDrvDevice,
                      static_cast<void*>(dev->pRuntimeDxgiFuncs),
@@ -196,10 +196,10 @@ HRESULT AttachAdapter10_2(D3D10DDIARG_OPENADAPTER* pOpenArgs, HMODULE hOrigNvldu
 
     CaptureIpcClient::Get().EnsureConnected();
 
-    rd_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(), 2, "ddi11cap",
+    dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(), 2, "ddi11cap",
                      "Attached D3D11 adapter=%p (OpenAdapter10_2 Interface=0x%08X, Version=0x%08X)",
                      rec->hDrvAdapter, pOpenArgs->Interface, pOpenArgs->Version);
     return S_OK;
 }
 
-} // namespace rd
+} // namespace dcf

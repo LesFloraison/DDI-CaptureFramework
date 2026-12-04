@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-namespace rd {
+namespace dcf {
 namespace {
 
 inline uint32_t AlignUp4(uint32_t v) {
@@ -288,4 +288,4 @@ uint32_t GetDxgiRowPitch(uint32_t width, DXGI_FORMAT fmt, uint32_t mip) {
     return pitch;
 }
 
-} // namespace rd
+} // namespace dcf

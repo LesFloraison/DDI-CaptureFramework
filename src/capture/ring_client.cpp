@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cstring>
 
-namespace rd {
+namespace dcf {
 namespace {
 
 bool IsPidAlive(DWORD pid) {
@@ -56,7 +56,7 @@ void RingStreamClient::DisconnectLocked() {
 bool RingStreamClient::EnsureConnected() {
     AcquireSRWLockExclusive(&lock_);
 
-    if (hdr_ && rd_drv::IsDataRingValid(hdr_) && hDataEvent_ && hSpaceEvent_) {
+    if (hdr_ && dcf_drv::IsDataRingValid(hdr_) && hDataEvent_ && hSpaceEvent_) {
         ReleaseSRWLockExclusive(&lock_);
         return true;
     }
@@ -67,7 +67,7 @@ bool RingStreamClient::EnsureConnected() {
         pid_ = GetCurrentProcessId();
     }
 
-    hMap_ = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, rd_drv::kDataRingMemName);
+    hMap_ = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, dcf_drv::kDataRingMemName);
     if (!hMap_) {
         ReleaseSRWLockExclusive(&lock_);
         return false;
@@ -75,23 +75,23 @@ bool RingStreamClient::EnsureConnected() {
 
     base_ = static_cast<uint8_t*>(
         MapViewOfFile(hMap_, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0,
-                      static_cast<SIZE_T>(rd_drv::kDataRingTotalBytes)));
+                      static_cast<SIZE_T>(dcf_drv::kDataRingTotalBytes)));
     if (!base_) {
         DisconnectLocked();
         ReleaseSRWLockExclusive(&lock_);
         return false;
     }
 
-    hdr_ = reinterpret_cast<rd_drv::RdDrvDataRingHeader*>(base_);
-    if (!rd_drv::IsDataRingValid(hdr_)) {
+    hdr_ = reinterpret_cast<dcf_drv::DcfDataRingHeader*>(base_);
+    if (!dcf_drv::IsDataRingValid(hdr_)) {
         DisconnectLocked();
         ReleaseSRWLockExclusive(&lock_);
         return false;
     }
-    dataBase_ = base_ + rd_drv::kDataRingHeaderSize;
+    dataBase_ = base_ + dcf_drv::kDataRingHeaderSize;
 
-    hDataEvent_  = OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, FALSE, rd_drv::kDataRingDataEventName);
-    hSpaceEvent_ = OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, FALSE, rd_drv::kDataRingSpaceEventName);
+    hDataEvent_  = OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, FALSE, dcf_drv::kDataRingDataEventName);
+    hSpaceEvent_ = OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, FALSE, dcf_drv::kDataRingSpaceEventName);
     if (!hDataEvent_ || !hSpaceEvent_) {
         DisconnectLocked();
         ReleaseSRWLockExclusive(&lock_);
@@ -105,7 +105,7 @@ bool RingStreamClient::EnsureConnected() {
 void RingStreamClient::Shutdown() {
     AcquireSRWLockExclusive(&lock_);
     if (sessionActive_ && hdr_) {
-        InterlockedExchange(&hdr_->sessionState, rd_drv::RING_ABORT);
+        InterlockedExchange(&hdr_->sessionState, dcf_drv::RING_ABORT);
         if (hDataEvent_) SetEvent(hDataEvent_);
     }
     DisconnectLocked();
@@ -144,9 +144,9 @@ bool RingStreamClient::BeginSession(uint32_t frameNumber,
         }
         const LONG curState = InterlockedCompareExchange(&hdr_->sessionState, 0, 0);
         const LONG curPid   = InterlockedCompareExchange(&hdr_->activePid, 0, 0);
-        if (curPid == 0 && curState == rd_drv::RING_IDLE) {
+        if (curPid == 0 && curState == dcf_drv::RING_IDLE) {
             if (InterlockedCompareExchange(&hdr_->activePid, static_cast<LONG>(pid_), 0) == 0) {
-                if (InterlockedCompareExchange(&hdr_->sessionState, 0, 0) == rd_drv::RING_IDLE) {
+                if (InterlockedCompareExchange(&hdr_->sessionState, 0, 0) == dcf_drv::RING_IDLE) {
                     claimed = true;
                     break;
                 }
@@ -171,15 +171,15 @@ bool RingStreamClient::BeginSession(uint32_t frameNumber,
     hdr_->timeBase    = timeBase;
     hdr_->timeFreq    = (timeFreq > 0.0) ? timeFreq : 1.0;
     if (exeName && exeName[0] != L'\0') {
-        wcsncpy_s(hdr_->exeName, rd_drv::kMaxExeNameLen, exeName, _TRUNCATE);
+        wcsncpy_s(hdr_->exeName, dcf_drv::kMaxExeNameLen, exeName, _TRUNCATE);
     } else {
-        wcsncpy_s(hdr_->exeName, rd_drv::kMaxExeNameLen, L"d3d11_app", _TRUNCATE);
+        wcsncpy_s(hdr_->exeName, dcf_drv::kMaxExeNameLen, L"d3d11_app", _TRUNCATE);
     }
     hdr_->outFilePath[0] = L'\0';
 
     InterlockedIncrement(&hdr_->sessionSeq);
     MemoryBarrier();
-    InterlockedExchange(&hdr_->sessionState, rd_drv::RING_ACTIVE);
+    InterlockedExchange(&hdr_->sessionState, dcf_drv::RING_ACTIVE);
     SetEvent(hDataEvent_);
 
     sessionActive_ = true;
@@ -200,7 +200,7 @@ bool RingStreamClient::WriteBytes(const uint8_t* data, size_t size) {
     size_t offset = 0;
     while (offset < size) {
         const LONG state = InterlockedCompareExchange(&hdr_->sessionState, 0, 0);
-        if (state != rd_drv::RING_ACTIVE) {
+        if (state != dcf_drv::RING_ACTIVE) {
             ReleaseSRWLockExclusive(&lock_);
             return false;
         }
@@ -208,23 +208,23 @@ bool RingStreamClient::WriteBytes(const uint8_t* data, size_t size) {
         const LONG64 wPos = InterlockedCompareExchange64(&hdr_->writePos, 0, 0);
         const LONG64 rPos = InterlockedCompareExchange64(&hdr_->readPos, 0, 0);
         const uint64_t used = (wPos >= rPos) ? static_cast<uint64_t>(wPos - rPos)
-                                             : rd_drv::kDataRingCapacity;
+                                             : dcf_drv::kDataRingCapacity;
 
-        if (used >= rd_drv::kDataRingCapacity) {
+        if (used >= dcf_drv::kDataRingCapacity) {
             SetEvent(hDataEvent_);
             bool spaceReady = false;
             for (int waitIter = 0; waitIter < 75; ++waitIter) { // 75 * 200 ms = 15 s
                 WaitForSingleObject(hSpaceEvent_, 200);
                 if (!IsDaemonAliveLocked()) break;
-                if (InterlockedCompareExchange(&hdr_->sessionState, 0, 0) != rd_drv::RING_ACTIVE) break;
+                if (InterlockedCompareExchange(&hdr_->sessionState, 0, 0) != dcf_drv::RING_ACTIVE) break;
                 const LONG64 newR = InterlockedCompareExchange64(&hdr_->readPos, 0, 0);
-                if (static_cast<uint64_t>(wPos - newR) < rd_drv::kDataRingCapacity) {
+                if (static_cast<uint64_t>(wPos - newR) < dcf_drv::kDataRingCapacity) {
                     spaceReady = true;
                     break;
                 }
             }
             if (!spaceReady) {
-                InterlockedExchange(&hdr_->sessionState, rd_drv::RING_ABORT);
+                InterlockedExchange(&hdr_->sessionState, dcf_drv::RING_ABORT);
                 SetEvent(hDataEvent_);
                 sessionActive_ = false;
                 ReleaseSRWLockExclusive(&lock_);
@@ -233,10 +233,10 @@ bool RingStreamClient::WriteBytes(const uint8_t* data, size_t size) {
             continue;
         }
 
-        const size_t freeBytes = static_cast<size_t>(rd_drv::kDataRingCapacity - used);
+        const size_t freeBytes = static_cast<size_t>(dcf_drv::kDataRingCapacity - used);
         const size_t take = std::min(size - offset, freeBytes);
-        const size_t ringOff = static_cast<size_t>(static_cast<uint64_t>(wPos) & rd_drv::kDataRingMask);
-        const size_t firstPart = std::min(take, static_cast<size_t>(rd_drv::kDataRingCapacity) - ringOff);
+        const size_t ringOff = static_cast<size_t>(static_cast<uint64_t>(wPos) & dcf_drv::kDataRingMask);
+        const size_t firstPart = std::min(take, static_cast<size_t>(dcf_drv::kDataRingCapacity) - ringOff);
         const size_t secondPart = take - firstPart;
 
         std::memcpy(dataBase_ + ringOff, data + offset, firstPart);
@@ -263,19 +263,19 @@ bool RingStreamClient::EndSession(std::wstring& outSavedPath) {
         return false;
     }
 
-    InterlockedExchange(&hdr_->sessionState, rd_drv::RING_EOF);
+    InterlockedExchange(&hdr_->sessionState, dcf_drv::RING_EOF);
     SetEvent(hDataEvent_);
 
     bool ok = false;
     for (int waitIter = 0; waitIter < 300; ++waitIter) { // up to 60 s for large LZ4 flush
         const LONG state = InterlockedCompareExchange(&hdr_->sessionState, 0, 0);
-        if (state == rd_drv::RING_DONE_OK) {
+        if (state == dcf_drv::RING_DONE_OK) {
             MemoryBarrier();
             outSavedPath = hdr_->outFilePath;
             ok = !outSavedPath.empty();
             break;
         }
-        if (state == rd_drv::RING_DONE_ERR || state == rd_drv::RING_ABORT) {
+        if (state == dcf_drv::RING_DONE_ERR || state == dcf_drv::RING_ABORT) {
             ok = false;
             break;
         }
@@ -287,7 +287,7 @@ bool RingStreamClient::EndSession(std::wstring& outSavedPath) {
     }
 
     // Release ring ownership back to IDLE cleanly
-    InterlockedExchange(&hdr_->sessionState, rd_drv::RING_IDLE);
+    InterlockedExchange(&hdr_->sessionState, dcf_drv::RING_IDLE);
     InterlockedExchange(&hdr_->activePid, 0);
     SetEvent(hDataEvent_);
     sessionActive_ = false;
@@ -304,23 +304,23 @@ void RingStreamClient::AbortSession() {
         return;
     }
 
-    InterlockedExchange(&hdr_->sessionState, rd_drv::RING_ABORT);
+    InterlockedExchange(&hdr_->sessionState, dcf_drv::RING_ABORT);
     if (hDataEvent_) SetEvent(hDataEvent_);
 
     for (int waitIter = 0; waitIter < 10; ++waitIter) {
         const LONG state = InterlockedCompareExchange(&hdr_->sessionState, 0, 0);
-        if (state == rd_drv::RING_DONE_ERR || state == rd_drv::RING_DONE_OK || state == rd_drv::RING_IDLE) {
+        if (state == dcf_drv::RING_DONE_ERR || state == dcf_drv::RING_DONE_OK || state == dcf_drv::RING_IDLE) {
             break;
         }
         if (!IsDaemonAliveLocked()) break;
         WaitForSingleObject(hSpaceEvent_, 200);
     }
 
-    InterlockedExchange(&hdr_->sessionState, rd_drv::RING_IDLE);
+    InterlockedExchange(&hdr_->sessionState, dcf_drv::RING_IDLE);
     InterlockedExchange(&hdr_->activePid, 0);
     if (hDataEvent_) SetEvent(hDataEvent_);
     sessionActive_ = false;
     ReleaseSRWLockExclusive(&lock_);
 }
 
-} // namespace rd
+} // namespace dcf

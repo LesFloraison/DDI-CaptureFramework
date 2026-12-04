@@ -6,9 +6,9 @@
 #include <cstdint>
 #include <string>
 
-namespace rd {
+namespace dcf {
 
-// Target-side streaming client for Local\RdDrvDataRing_v1 (zero CreateFileW / zero LZ4).
+// Target-side streaming client for Local\DcfDataRing_v1 (zero CreateFileW / zero LZ4).
 class RingStreamClient {
 public:
     static RingStreamClient& Get();
@@ -39,10 +39,10 @@ private:
     HANDLE                        hDataEvent_    = nullptr;
     HANDLE                        hSpaceEvent_   = nullptr;
     uint8_t*                      base_          = nullptr;
-    rd_drv::RdDrvDataRingHeader*  hdr_           = nullptr;
+    dcf_drv::DcfDataRingHeader*  hdr_           = nullptr;
     uint8_t*                      dataBase_      = nullptr;
     bool                          sessionActive_ = false;
     DWORD                         pid_           = 0;
 };
 
-} // namespace rd
+} // namespace dcf

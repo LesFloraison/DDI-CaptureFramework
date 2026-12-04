@@ -3,7 +3,7 @@
 #include <d3d11_3.h>
 #include <cstdint>
 
-namespace rd {
+namespace dcf {
 
 using ResourceId = uint64_t;
 constexpr ResourceId kNullResourceId = 0;
@@ -18,7 +18,7 @@ enum class SystemChunk : uint32_t {
     FirstDriverChunk    = 1000,
 };
 
-// Exact 1:1 mirror of RenderDuck/RenderDoc D3D11Chunk enum (d3d11_common.h)
+// Exact 1:1 mirror of RenderDoc D3D11Chunk enum (d3d11_common.h)
 enum class D3D11Chunk : uint32_t {
     DeviceInitialisation = 1000,
     SetResourceName,
@@ -155,7 +155,7 @@ enum class D3D11Chunk : uint32_t {
     Max,
 };
 
-// Exact 1:1 mirror of RenderDuck/RenderDoc D3D11ResourceType (d3d11_manager.h)
+// Exact 1:1 mirror of RenderDoc D3D11ResourceType (d3d11_manager.h)
 enum class D3D11ResourceType : uint32_t {
     Unknown             = 0,
     InputLayout         = 1,
@@ -192,4 +192,4 @@ enum class ShaderStageKind : uint32_t {
     Compute,
 };
 
-} // namespace rd
+} // namespace dcf

@@ -6,7 +6,7 @@
 #include <cstdio>
 #include <cstring>
 
-namespace rd {
+namespace dcf {
 namespace {
 
 constexpr uint32_t MakeFourCC(char a, char b, char c, char d) {
@@ -742,4 +742,4 @@ bool ParseDxbcOutputSignature(const void* dxbc, size_t size, std::vector<DxbcSig
     return ParseSignatureFromDxbc(dxbc, size, kFourCC_OSGN, kFourCC_OSG1, outParams);
 }
 
-} // namespace rd
+} // namespace dcf

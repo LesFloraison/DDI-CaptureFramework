@@ -225,7 +225,7 @@ BOOL CALLBACK InitDriverDirCallback(PINIT_ONCE, PVOID, PVOID*) {
         g_driverDirReady = true;
         return TRUE;
     }
-    rd_drv::DebugLog(1, 1, "nvldumd", "Failed to locate DriverStore directory for nvwgf2umx.dll");
+    dcf_drv::DebugLog(1, 1, "nvldumd", "Failed to locate DriverStore directory for nvwgf2umx.dll");
     return FALSE;
 }
 
@@ -252,7 +252,7 @@ BOOL CALLBACK InitDriverDepsCallback(PINIT_ONCE, PVOID, PVOID*) {
     g_depInfo.hNvPresent       = GetModuleHandleW(L"NvPresent64.dll");
     g_depInfo.hNvMemMapStorage = LoadDriverStoreDependency(L"NvMemMapStoragex.dll");
     if (!g_depInfo.hNvGpuComp64) {
-        rd_drv::DebugLog(1, 1, "nvldumd", "LoadLibraryExW failed for nvgpucomp64.dll (err=%lu)", GetLastError());
+        dcf_drv::DebugLog(1, 1, "nvldumd", "LoadLibraryExW failed for nvgpucomp64.dll (err=%lu)", GetLastError());
         return FALSE;
     }
     return TRUE;
@@ -281,7 +281,7 @@ BOOL CALLBACK InitDx1xCallback(PINIT_ONCE, PVOID, PVOID*) {
 
     HMODULE hMod = LoadLibraryExW(dllPath, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!hMod) {
-        rd_drv::DebugLog(1, 1, "nvldumd", "LoadLibraryExW failed for nvwgf2umx.dll (err=%lu)", GetLastError());
+        dcf_drv::DebugLog(1, 1, "nvldumd", "LoadLibraryExW failed for nvwgf2umx.dll (err=%lu)", GetLastError());
         return FALSE;
     }
 
@@ -312,7 +312,7 @@ BOOL CALLBACK InitDx9Callback(PINIT_ONCE, PVOID, PVOID*) {
 
     HMODULE hMod = LoadLibraryExW(dllPath, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!hMod) {
-        rd_drv::DebugLog(1, 1, "nvldumd", "LoadLibraryExW failed for nvd3dumx.dll (err=%lu)", GetLastError());
+        dcf_drv::DebugLog(1, 1, "nvldumd", "LoadLibraryExW failed for nvd3dumx.dll (err=%lu)", GetLastError());
         return FALSE;
     }
 
@@ -334,24 +334,24 @@ void QuerySharedControlState(bool& outShouldAttach, LONG& outLogLevel,
     outShouldAttach = false;
     outLogLevel     = 0;
 
-    wchar_t localExe[rd_drv::kMaxExeNameLen] = {};
+    wchar_t localExe[dcf_drv::kMaxExeNameLen] = {};
     wchar_t* exeBuf = (outExeLower && outExeCap > 0) ? outExeLower : localExe;
-    size_t   exeCap = (outExeLower && outExeCap > 0) ? outExeCap : rd_drv::kMaxExeNameLen;
-    rd_drv::GetCurrentExeBasenameLower(exeBuf, exeCap);
+    size_t   exeCap = (outExeLower && outExeCap > 0) ? outExeCap : dcf_drv::kMaxExeNameLen;
+    dcf_drv::GetCurrentExeBasenameLower(exeBuf, exeCap);
 
-    HANDLE hMap = OpenFileMappingW(FILE_MAP_READ, FALSE, rd_drv::kSharedMemName);
+    HANDLE hMap = OpenFileMappingW(FILE_MAP_READ, FALSE, dcf_drv::kSharedMemName);
     if (!hMap) {
         return;
     }
 
-    const auto* ctl = static_cast<const rd_drv::RdDrvSharedControl*>(
-        MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, sizeof(rd_drv::RdDrvSharedControl)));
+    const auto* ctl = static_cast<const dcf_drv::DcfSharedControl*>(
+        MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, sizeof(dcf_drv::DcfSharedControl)));
 
     if (ctl) {
-        if (rd_drv::IsSharedControlValid(ctl)) {
+        if (dcf_drv::IsSharedControlValid(ctl)) {
             outLogLevel = ctl->logLevel; // Pure volatile load (safe on FILE_MAP_READ page)
-            if (!rd_drv::IsHardOsBlacklisted(exeBuf)) {
-                outShouldAttach = rd_drv::ShouldAttachCapture(ctl, exeBuf);
+            if (!dcf_drv::IsHardOsBlacklisted(exeBuf)) {
+                outShouldAttach = dcf_drv::ShouldAttachCapture(ctl, exeBuf);
             }
         }
         UnmapViewOfFile(ctl);
@@ -378,7 +378,7 @@ HRESULT WINAPI OpenAdapter(void* pOpen) {
 HRESULT WINAPI OpenAdapter10(void* pArgs) {
     const LONG logLevel = QueryControlLogLevel();
     if (!EnsureDx1xLoaded() || !g_dx1x.OpenAdapter10) {
-        rd_drv::DebugLog(logLevel > 1 ? logLevel : 1, 1, "nvldumd",
+        dcf_drv::DebugLog(logLevel > 1 ? logLevel : 1, 1, "nvldumd",
                          "OpenAdapter10 init failed (dir=%d comp=%p mod=%p err=%lu)",
                          g_driverDirReady ? 1 : 0, static_cast<void*>(g_depInfo.hNvGpuComp64),
                          static_cast<void*>(g_dx1x.hMod), GetLastError());
@@ -386,7 +386,7 @@ HRESULT WINAPI OpenAdapter10(void* pArgs) {
     }
     HRESULT hr = g_dx1x.OpenAdapter10(pArgs);
     if (logLevel >= 3 || FAILED(hr)) {
-        rd_drv::DebugLog(logLevel > 1 ? logLevel : 1, 3, "nvldumd",
+        dcf_drv::DebugLog(logLevel > 1 ? logLevel : 1, 3, "nvldumd",
                          "OpenAdapter10 -> hr=0x%08X", static_cast<unsigned>(hr));
     }
     return hr;
@@ -395,18 +395,18 @@ HRESULT WINAPI OpenAdapter10(void* pArgs) {
 HRESULT WINAPI OpenAdapter10_2(void* pArgs) {
     bool shouldAttach = false;
     LONG logLevel = 0;
-    wchar_t exeLower[rd_drv::kMaxExeNameLen] = {};
-    QuerySharedControlState(shouldAttach, logLevel, exeLower, rd_drv::kMaxExeNameLen);
+    wchar_t exeLower[dcf_drv::kMaxExeNameLen] = {};
+    QuerySharedControlState(shouldAttach, logLevel, exeLower, dcf_drv::kMaxExeNameLen);
 
     if (logLevel >= 3) {
-        rd_drv::DebugLog(logLevel, 3, "nvldumd",
+        dcf_drv::DebugLog(logLevel, 3, "nvldumd",
                          "OpenAdapter10_2 enter (exe=%ls, attach=%d)",
                          exeLower[0] ? exeLower : L"<unknown>",
                          shouldAttach ? 1 : 0);
     }
 
     if (!EnsureDx1xLoaded() || !g_dx1x.OpenAdapter10_2) {
-        rd_drv::DebugLog(logLevel > 1 ? logLevel : 1, 1, "nvldumd",
+        dcf_drv::DebugLog(logLevel > 1 ? logLevel : 1, 1, "nvldumd",
                          "OpenAdapter10_2 init failed (exe=%ls, dir=%d, comp=%p, mod=%p, err=%lu)",
                          exeLower[0] ? exeLower : L"<unknown>",
                          g_driverDirReady ? 1 : 0,
@@ -418,7 +418,7 @@ HRESULT WINAPI OpenAdapter10_2(void* pArgs) {
 
     HRESULT hr = g_dx1x.OpenAdapter10_2(pArgs);
     if (FAILED(hr) || logLevel >= 3) {
-        rd_drv::DebugLog(logLevel > 1 ? logLevel : 1, FAILED(hr) ? 1 : 3, "nvldumd",
+        dcf_drv::DebugLog(logLevel > 1 ? logLevel : 1, FAILED(hr) ? 1 : 3, "nvldumd",
                          "OpenAdapter10_2 real driver returned hr=0x%08X (exe=%ls)",
                          static_cast<unsigned>(hr),
                          exeLower[0] ? exeLower : L"<unknown>");
@@ -434,10 +434,10 @@ HRESULT WINAPI OpenAdapter10_2(void* pArgs) {
     }
 
     tls_inOpenAdapter10_2 = true;
-    rd_drv::DebugLog(logLevel, 2, "nvldumd", "Attaching static DDI11 capture on OpenAdapter10_2");
-    HRESULT capHr = rd::AttachAdapter10_2(static_cast<D3D10DDIARG_OPENADAPTER*>(pArgs), g_dx1x.hMod);
+    dcf_drv::DebugLog(logLevel, 2, "nvldumd", "Attaching static DDI11 capture on OpenAdapter10_2");
+    HRESULT capHr = dcf::AttachAdapter10_2(static_cast<D3D10DDIARG_OPENADAPTER*>(pArgs), g_dx1x.hMod);
     if (FAILED(capHr)) {
-        rd_drv::DebugLog(logLevel > 1 ? logLevel : 1, 1, "nvldumd",
+        dcf_drv::DebugLog(logLevel > 1 ? logLevel : 1, 1, "nvldumd",
                          "AttachAdapter10_2 failed (hr=0x%08X), continuing with passthrough",
                          static_cast<unsigned>(capHr));
     }
@@ -449,7 +449,7 @@ HRESULT WINAPI OpenAdapter10_2(void* pArgs) {
 HRESULT WINAPI OpenAdapter12(void* pArgs) {
     const LONG logLevel = QueryControlLogLevel();
     if (!EnsureDx1xLoaded() || !g_dx1x.OpenAdapter12) {
-        rd_drv::DebugLog(logLevel > 1 ? logLevel : 1, 1, "nvldumd",
+        dcf_drv::DebugLog(logLevel > 1 ? logLevel : 1, 1, "nvldumd",
                          "OpenAdapter12 init failed (dir=%d comp=%p mod=%p err=%lu)",
                          g_driverDirReady ? 1 : 0, static_cast<void*>(g_depInfo.hNvGpuComp64),
                          static_cast<void*>(g_dx1x.hMod), GetLastError());
@@ -457,7 +457,7 @@ HRESULT WINAPI OpenAdapter12(void* pArgs) {
     }
     HRESULT hr = g_dx1x.OpenAdapter12(pArgs);
     if (logLevel >= 3 || FAILED(hr)) {
-        rd_drv::DebugLog(logLevel > 1 ? logLevel : 1, 3, "nvldumd",
+        dcf_drv::DebugLog(logLevel > 1 ? logLevel : 1, 3, "nvldumd",
                          "OpenAdapter12 -> hr=0x%08X", static_cast<unsigned>(hr));
     }
     return hr;

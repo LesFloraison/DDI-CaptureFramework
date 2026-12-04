@@ -1,12 +1,12 @@
 cmake_minimum_required(VERSION 3.20)
-project(renderduck_drv LANGUAGES CXX C)
+project(DDI-CaptureFramework LANGUAGES CXX C)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
-    message(FATAL_ERROR "renderduck_drv v1 supports x64 builds only.")
+    message(FATAL_ERROR "DDI-CaptureFramework v1 supports x64 builds only.")
 endif()
 
 # Static CRT (/MT) so nvldumdx.dll has zero vcruntime140.dll dependency inside arbitrary processes
@@ -25,44 +25,44 @@ add_link_options(/GUARD:CF)
 include_directories("${CMAKE_SOURCE_DIR}/src")
 
 # --- Core Chunk & DXBC Library (zero LZ4 / zero disk I/O / zero d3d11 runtime imports) ---
-add_library(rd_chunks_static STATIC
+add_library(dcf_chunks_static STATIC
     src/capture/dxbc_recover.cpp
     src/rdc/rdc_stream.cpp
     src/rdc/d3d11_chunk_writer.cpp
 )
 
-# --- Out-of-process RDC LZ4 Streaming I/O Library (linked ONLY into rd_ctl & offline tests) ---
+# --- Out-of-process RDC LZ4 Streaming I/O Library (linked ONLY into dcf_ctl & offline tests) ---
 set_source_files_properties(third_party/lz4/lz4.c PROPERTIES COMPILE_OPTIONS "/W0")
-add_library(rd_rdc_io_static STATIC
+add_library(dcf_rdc_io_static STATIC
     third_party/lz4/lz4.c
     src/rdc/rdc_writer.cpp
 )
-target_include_directories(rd_rdc_io_static PRIVATE "${CMAKE_SOURCE_DIR}/third_party/lz4")
-target_link_libraries(rd_rdc_io_static PUBLIC rd_chunks_static)
+target_include_directories(dcf_rdc_io_static PRIVATE "${CMAKE_SOURCE_DIR}/third_party/lz4")
+target_link_libraries(dcf_rdc_io_static PUBLIC dcf_chunks_static)
 
 # --- Out-of-Process Controller, Hotkey Daemon & LZ4/RDC Ring Sink ---
-add_executable(rd_ctl
-    src/ctl/rd_ctl.cpp
+add_executable(dcf_ctl
+    src/ctl/dcf_ctl.cpp
     src/ctl/ring_sink.cpp
 )
-target_link_libraries(rd_ctl PRIVATE rd_rdc_io_static advapi32 user32)
+target_link_libraries(dcf_ctl PRIVATE dcf_rdc_io_static advapi32 user32)
 
-# --- Universal Win32 GUI Launcher (rd_launcher.exe) ---
-add_library(rd_launcher_core STATIC
+# --- Universal Win32 GUI Launcher (dcf_launcher.exe) ---
+add_library(dcf_launcher_core STATIC
     src/launcher/launcher_config.cpp
     src/launcher/env_monitor.cpp
     src/launcher/control_host.cpp
     src/ctl/ring_sink.cpp
 )
-target_link_libraries(rd_launcher_core PUBLIC rd_rdc_io_static dxgi advapi32 user32 psapi)
+target_link_libraries(dcf_launcher_core PUBLIC dcf_rdc_io_static dxgi advapi32 user32 psapi)
 
-add_executable(rd_launcher WIN32
+add_executable(dcf_launcher WIN32
     src/launcher/main.cpp
     src/launcher/launcher_app.cpp
-    src/launcher/rd_launcher.rc
+    src/launcher/dcf_launcher.rc
 )
-target_link_libraries(rd_launcher PRIVATE rd_launcher_core comctl32 comdlg32 shell32 ole32 gdi32 user32)
-target_link_options(rd_launcher PRIVATE /MANIFEST:NO)
+target_link_libraries(dcf_launcher PRIVATE dcf_launcher_core comctl32 comdlg32 shell32 ole32 gdi32 user32)
+target_link_options(dcf_launcher PRIVATE /MANIFEST:NO)
 
 # --- Offline Single-UMD Load & Zero-Extra-DLL Smoke Test ---
 add_executable(proxy_load_test
@@ -74,25 +74,25 @@ target_link_libraries(proxy_load_test PRIVATE advapi32)
 add_executable(test_dxbc_recover
     tests/unit/test_dxbc_recover.cpp
 )
-target_link_libraries(test_dxbc_recover PRIVATE rd_chunks_static d3d11 d3dcompiler)
+target_link_libraries(test_dxbc_recover PRIVATE dcf_chunks_static d3d11 d3dcompiler)
 
 add_executable(test_rdc_writer
     tests/unit/test_rdc_writer.cpp
 )
-target_link_libraries(test_rdc_writer PRIVATE rd_rdc_io_static d3d11 d3dcompiler)
+target_link_libraries(test_rdc_writer PRIVATE dcf_rdc_io_static d3d11 d3dcompiler)
 
 add_executable(test_ring_stream
     tests/unit/test_ring_stream.cpp
     src/capture/ring_client.cpp
     src/ctl/ring_sink.cpp
 )
-target_link_libraries(test_ring_stream PRIVATE rd_rdc_io_static advapi32)
+target_link_libraries(test_ring_stream PRIVATE dcf_rdc_io_static advapi32)
 
 add_executable(test_launcher_core
     tests/unit/test_launcher_core.cpp
     src/capture/ring_client.cpp
 )
-target_link_libraries(test_launcher_core PRIVATE rd_launcher_core advapi32)
+target_link_libraries(test_launcher_core PRIVATE dcf_launcher_core advapi32)
 
 # --- D3D11 Sample Apps (run on NVIDIA dGPU via NvOptimusEnablement + DXGI enum) ---
 add_executable(sample_triangle
@@ -110,24 +110,67 @@ add_executable(sample_hot_trigger
 )
 target_link_libraries(sample_hot_trigger PRIVATE d3d11 dxgi d3dcompiler user32)
 
-# --- Headless RenderDuck GPU Replay Verifier (links against RenderDuck/x64/Release/riderduck.lib) ---
-set(RENDERDUCK_DIR "${CMAKE_SOURCE_DIR}/RenderDuck")
-if(EXISTS "${RENDERDUCK_DIR}/x64/Release/riderduck.lib")
+# --- Optional Headless RenderDoc GPU Replay Verifier ---
+# Pass -DRENDERDOC_REPLAY_DIR=<path> (e.g. a RenderDoc source/build root containing
+# renderdoc/api/replay/renderdoc_replay.h and x64/Release/renderdoc.lib or renderdoc.lib)
+# to enable building rdc_verify.exe. The capture framework itself has zero dependency on RenderDoc.
+set(RENDERDOC_REPLAY_DIR "" CACHE PATH "Optional RenderDoc source/build directory for building rdc_verify.exe")
+set(_RDOC_LIB "")
+set(_RDOC_INC "")
+if(RENDERDOC_REPLAY_DIR)
+    foreach(_cand IN ITEMS
+        "${RENDERDOC_REPLAY_DIR}/x64/Release/renderdoc.lib"
+        "${RENDERDOC_REPLAY_DIR}/build/Release/renderdoc.lib"
+        "${RENDERDOC_REPLAY_DIR}/renderdoc.lib"
+    )
+        if(EXISTS "${_cand}")
+            set(_RDOC_LIB "${_cand}")
+            break()
+        endif()
+    endforeach()
+    foreach(_inc_cand IN ITEMS
+        "${RENDERDOC_REPLAY_DIR}/renderdoc"
+        "${RENDERDOC_REPLAY_DIR}/include"
+        "${RENDERDOC_REPLAY_DIR}"
+    )
+        if(EXISTS "${_inc_cand}/api/replay/renderdoc_replay.h")
+            set(_RDOC_INC "${_inc_cand}")
+            break()
+        endif()
+    endforeach()
+endif()
+if(_RDOC_LIB AND _RDOC_INC)
+    message(STATUS "Building optional rdc_verify with RenderDoc replay library: ${_RDOC_LIB}")
     add_executable(rdc_verify
         tests/unit/rdc_verify.cpp
     )
-    target_include_directories(rdc_verify PRIVATE "${RENDERDUCK_DIR}/riderduck")
-    target_link_libraries(rdc_verify PRIVATE "${RENDERDUCK_DIR}/x64/Release/riderduck.lib")
+    target_include_directories(rdc_verify PRIVATE "${_RDOC_INC}")
+    target_link_libraries(rdc_verify PRIVATE "${_RDOC_LIB}")
     set_property(TARGET rdc_verify PROPERTY CXX_STANDARD 17)
-    # RiderDuck replay headers have benign MSVC W4 warnings; silence them for this test target
+    # RenderDoc replay headers have benign MSVC W4 warnings; silence them for this test target
     target_compile_options(rdc_verify PRIVATE /W3)
+else()
+    message(STATUS "RENDERDOC_REPLAY_DIR not set or renderdoc.lib not found; skipping optional rdc_verify target.")
 endif()
 
 # --- Auto-detect official Windows 11 WDK (d3d10umddi.h) for fused single nvldumdx.dll ---
-file(GLOB WDK_D3D10UMDDI_CANDIDATES
-    "C:/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0/um/d3d10umddi.h"
-    "C:/Program Files (x86)/Windows Kits/10/Include/*/um/d3d10umddi.h"
-)
+set(WDK_INCLUDE_DIR "" CACHE PATH "Optional override for Windows WDK Include/<ver> directory")
+set(WDK_D3D10UMDDI_CANDIDATES "")
+if(WDK_INCLUDE_DIR AND EXISTS "${WDK_INCLUDE_DIR}/um/d3d10umddi.h")
+    list(APPEND WDK_D3D10UMDDI_CANDIDATES "${WDK_INCLUDE_DIR}/um/d3d10umddi.h")
+endif()
+if(NOT WDK_D3D10UMDDI_CANDIDATES)
+    get_filename_component(_WIN_KITS_ROOT
+        "[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots;KitsRoot10]"
+        ABSOLUTE)
+    if(_WIN_KITS_ROOT AND EXISTS "${_WIN_KITS_ROOT}/Include")
+        file(GLOB WDK_D3D10UMDDI_CANDIDATES "${_WIN_KITS_ROOT}/Include/*/um/d3d10umddi.h")
+    endif()
+endif()
+if(NOT WDK_D3D10UMDDI_CANDIDATES AND DEFINED ENV{WindowsSdkDir})
+    file(TO_CMAKE_PATH "$ENV{WindowsSdkDir}" _WIN_SDK_DIR)
+    file(GLOB WDK_D3D10UMDDI_CANDIDATES "${_WIN_SDK_DIR}/Include/*/um/d3d10umddi.h")
+endif()
 if(WDK_D3D10UMDDI_CANDIDATES)
     list(SORT WDK_D3D10UMDDI_CANDIDATES ORDER DESCENDING)
     list(GET WDK_D3D10UMDDI_CANDIDATES 0 WDK_D3D10UMDDI_HEADER)
@@ -150,7 +193,7 @@ if(WDK_D3D10UMDDI_CANDIDATES)
         "${WDK_UM_INCLUDE_DIR}"
         "${WDK_VER_DIR}/shared"
     )
-    target_link_libraries(ddi11_capture_static PUBLIC rd_chunks_static)
+    target_link_libraries(ddi11_capture_static PUBLIC dcf_chunks_static)
 
     # Single fused drop-in nvldumdx.dll (direct nvwgf2umx.dll loader + static DDI11 capture)
     add_library(nvldumdx SHARED

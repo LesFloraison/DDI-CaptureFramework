@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cstring>
 
-namespace rd {
+namespace dcf {
 
 void D3D11PipelineStateSnapshot::Clear() {
     ia = IAState{};
@@ -25,7 +25,7 @@ namespace d3d11_rdc {
 namespace {
 
 // ============================================================================
-// Low-level struct serializers matching RenderDuck d3d11_serialise.cpp 1:1
+// Low-level struct serializers matching RenderDoc d3d11_serialise.cpp 1:1
 // ============================================================================
 void SerSampleDesc(ByteStream& s, const DXGI_SAMPLE_DESC& el) {
     s.Write<uint32_t>(el.Count);
@@ -1666,4 +1666,4 @@ void WriteSwapchainPresent(ByteStream& out, ResourceId ctxId, uint32_t syncInter
 }
 
 } // namespace d3d11_rdc
-} // namespace rd
+} // namespace dcf

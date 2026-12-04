@@ -7,7 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 
-namespace rd {
+namespace dcf {
 
 namespace {
 
@@ -523,9 +523,9 @@ void SnapshotReadOnlyReferencedAtCaptureEnd(DeviceContext& dev) {
         }
     }
 
-    rd_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(), 2, "ddi11cap",
+    dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(), 2, "ddi11cap",
                      "CaptureEnd initial-state readback complete: %u read-only resources snapshotted (total %zu initial states)",
                      snapCount, dev.activeCap.initialResources.size());
 }
 
-} // namespace rd
+} // namespace dcf

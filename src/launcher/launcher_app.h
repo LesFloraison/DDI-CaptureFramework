@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace rd_launcher {
+namespace dcf_launcher {
 
 class LauncherApp {
 public:
@@ -170,4 +170,4 @@ private:
     HWND btnClearLog_       = nullptr;
 };
 
-} // namespace rd_launcher
+} // namespace dcf_launcher

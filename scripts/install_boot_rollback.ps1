@@ -4,14 +4,20 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$TaskName = "RenderDuckDrv_BootRestoreUMD"
+$TaskName = "DCF_BootRestoreUMD"
+$LegacyTaskNames = @("RenderDocDrv_BootRestoreUMD", "RenderDuckDrv_BootRestoreUMD")
 $DisableScript = Join-Path $PSScriptRoot "disable_proxy.ps1"
 
 if ($Uninstall) {
-    if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
-        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
-        Write-Host "Uninstalled boot rollback task: $TaskName"
-    } else {
+    $removed = $false
+    foreach ($tn in (@($TaskName) + $LegacyTaskNames)) {
+        if (Get-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue) {
+            Unregister-ScheduledTask -TaskName $tn -Confirm:$false
+            Write-Host "Uninstalled boot rollback task: $tn"
+            $removed = $true
+        }
+    }
+    if (-not $removed) {
         Write-Host "Boot rollback task not installed."
     }
     exit 0

@@ -1,12 +1,13 @@
 #include "capture/ipc_client.h"
 
 #include "common/logging.h"
+#include "common/paths.h"
 #include "common/process_filter.h"
 
 #include <cstdio>
 #include <cwchar>
 
-namespace rd {
+namespace dcf {
 
 namespace {
 
@@ -34,17 +35,17 @@ CaptureIpcClient::~CaptureIpcClient() {
 }
 
 bool CaptureIpcClient::TryClaimSlotLocked() {
-    if (!ctl_ || !rd_drv::IsSharedControlValid(ctl_)) {
+    if (!ctl_ || !dcf_drv::IsSharedControlValid(ctl_)) {
         return false;
     }
 
     if (pid_ == 0) {
         pid_ = GetCurrentProcessId();
-        rd_drv::GetCurrentExeBasenameLower(exeName_, rd_drv::kMaxExeNameLen);
+        dcf_drv::GetCurrentExeBasenameLower(exeName_, dcf_drv::kMaxExeNameLen);
     }
 
     // Check if our PID already owns a slot
-    for (uint32_t i = 0; i < rd_drv::kMaxProcs; ++i) {
+    for (uint32_t i = 0; i < dcf_drv::kMaxProcs; ++i) {
         auto& e = ctl_->procs[i];
         if (InterlockedCompareExchange(&e.inUse, 1, 1) == 1 &&
             static_cast<DWORD>(InterlockedCompareExchange(&e.pid, 0, 0)) == pid_) {
@@ -56,16 +57,16 @@ bool CaptureIpcClient::TryClaimSlotLocked() {
     }
 
     // Try to claim an empty slot
-    for (uint32_t i = 0; i < rd_drv::kMaxProcs; ++i) {
+    for (uint32_t i = 0; i < dcf_drv::kMaxProcs; ++i) {
         auto& e = ctl_->procs[i];
         if (InterlockedCompareExchange(&e.inUse, 1, 0) == 0) {
             InterlockedExchange(&e.pid, static_cast<LONG>(pid_));
-            InterlockedExchange(&e.captureState, rd_drv::CAP_IDLE);
+            InterlockedExchange(&e.captureState, dcf_drv::CAP_IDLE);
             InterlockedExchange(&e.triggerSeq, 0);
             InterlockedExchange64(&e.frameCount, 0);
             InterlockedExchange64(&e.lastHeartbeatMs, static_cast<LONG64>(GetTickCount64()));
             InterlockedExchange(&e.captureCount, 0);
-            wcsncpy_s(e.exeName, rd_drv::kMaxExeNameLen, exeName_, _TRUNCATE);
+            wcsncpy_s(e.exeName, dcf_drv::kMaxExeNameLen, exeName_, _TRUNCATE);
             e.lastCapturePath[0] = L'\0';
 
             slotIdx_ = static_cast<int>(i);
@@ -76,18 +77,18 @@ bool CaptureIpcClient::TryClaimSlotLocked() {
     }
 
     // All slots full — reclaim a stale slot belonging to a dead PID
-    for (uint32_t i = 0; i < rd_drv::kMaxProcs; ++i) {
+    for (uint32_t i = 0; i < dcf_drv::kMaxProcs; ++i) {
         auto& e = ctl_->procs[i];
         LONG existingPid = InterlockedCompareExchange(&e.pid, 0, 0);
         if (existingPid <= 0 || !IsPidAlive(static_cast<DWORD>(existingPid))) {
             if (InterlockedCompareExchange(&e.pid, static_cast<LONG>(pid_), existingPid) == existingPid) {
                 InterlockedExchange(&e.inUse, 1);
-                InterlockedExchange(&e.captureState, rd_drv::CAP_IDLE);
+                InterlockedExchange(&e.captureState, dcf_drv::CAP_IDLE);
                 InterlockedExchange(&e.triggerSeq, 0);
                 InterlockedExchange64(&e.frameCount, 0);
                 InterlockedExchange64(&e.lastHeartbeatMs, static_cast<LONG64>(GetTickCount64()));
                 InterlockedExchange(&e.captureCount, 0);
-                wcsncpy_s(e.exeName, rd_drv::kMaxExeNameLen, exeName_, _TRUNCATE);
+                wcsncpy_s(e.exeName, dcf_drv::kMaxExeNameLen, exeName_, _TRUNCATE);
                 e.lastCapturePath[0] = L'\0';
 
                 slotIdx_ = static_cast<int>(i);
@@ -110,7 +111,7 @@ bool CaptureIpcClient::EnsureConnected() {
     }
 
     if (!hMap_) {
-        hMap_ = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, rd_drv::kSharedMemName);
+        hMap_ = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, dcf_drv::kSharedMemName);
         if (!hMap_) {
             ReleaseSRWLockExclusive(&lock_);
             return false;
@@ -118,10 +119,10 @@ bool CaptureIpcClient::EnsureConnected() {
     }
 
     if (!ctl_) {
-        ctl_ = static_cast<rd_drv::RdDrvSharedControl*>(
+        ctl_ = static_cast<dcf_drv::DcfSharedControl*>(
             MapViewOfFile(hMap_, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0,
-                          sizeof(rd_drv::RdDrvSharedControl)));
-        if (!ctl_ || !rd_drv::IsSharedControlValid(ctl_)) {
+                          sizeof(dcf_drv::DcfSharedControl)));
+        if (!ctl_ || !dcf_drv::IsSharedControlValid(ctl_)) {
             if (ctl_) {
                 UnmapViewOfFile(ctl_);
                 ctl_ = nullptr;
@@ -140,10 +141,10 @@ bool CaptureIpcClient::EnsureConnected() {
 
 void CaptureIpcClient::Shutdown() {
     AcquireSRWLockExclusive(&lock_);
-    if (ctl_ && slotIdx_ >= 0 && slotIdx_ < static_cast<int>(rd_drv::kMaxProcs)) {
+    if (ctl_ && slotIdx_ >= 0 && slotIdx_ < static_cast<int>(dcf_drv::kMaxProcs)) {
         auto& e = ctl_->procs[slotIdx_];
         if (static_cast<DWORD>(InterlockedCompareExchange(&e.pid, 0, 0)) == pid_) {
-            InterlockedExchange(&e.captureState, rd_drv::CAP_IDLE);
+            InterlockedExchange(&e.captureState, dcf_drv::CAP_IDLE);
             InterlockedExchange(&e.pid, 0);
             InterlockedExchange(&e.inUse, 0);
         }
@@ -187,7 +188,7 @@ bool CaptureIpcClient::PollTriggerOnPresent(uint64_t frameCount) {
     return triggered;
 }
 
-void CaptureIpcClient::SetCaptureState(rd_drv::CaptureState st) {
+void CaptureIpcClient::SetCaptureState(dcf_drv::CaptureState st) {
     AcquireSRWLockShared(&lock_);
     if (ctl_ && slotIdx_ >= 0) {
         InterlockedExchange(&ctl_->procs[slotIdx_].captureState, static_cast<LONG>(st));
@@ -199,15 +200,18 @@ void CaptureIpcClient::RecordCaptureSaved(const std::wstring& fullPath) {
     AcquireSRWLockExclusive(&lock_);
     if (ctl_ && slotIdx_ >= 0) {
         auto& e = ctl_->procs[slotIdx_];
-        wcsncpy_s(e.lastCapturePath, rd_drv::kMaxPathLen, fullPath.c_str(), _TRUNCATE);
+        wcsncpy_s(e.lastCapturePath, dcf_drv::kMaxPathLen, fullPath.c_str(), _TRUNCATE);
         InterlockedIncrement(&e.captureCount);
-        InterlockedExchange(&e.captureState, rd_drv::CAP_IDLE);
+        InterlockedExchange(&e.captureState, dcf_drv::CAP_IDLE);
     }
     ReleaseSRWLockExclusive(&lock_);
 }
 
 std::wstring CaptureIpcClient::GetCaptureDir() {
-    std::wstring dir = L"D:\\AGYrepo\\renderduck_drv\\captures";
+    wchar_t defaultDir[MAX_PATH] = {};
+    dcf_drv::GetDefaultCaptureDir(reinterpret_cast<const void*>(&CaptureIpcClient::Get),
+                                 defaultDir, MAX_PATH);
+    std::wstring dir = defaultDir;
     AcquireSRWLockShared(&lock_);
     if (ctl_ && ctl_->captureDir[0] != L'\0') {
         dir = ctl_->captureDir;
@@ -220,7 +224,7 @@ std::wstring CaptureIpcClient::GetExeName() {
     AcquireSRWLockExclusive(&lock_);
     if (exeName_[0] == L'\0') {
         pid_ = GetCurrentProcessId();
-        rd_drv::GetCurrentExeBasenameLower(exeName_, rd_drv::kMaxExeNameLen);
+        dcf_drv::GetCurrentExeBasenameLower(exeName_, dcf_drv::kMaxExeNameLen);
     }
     std::wstring res = exeName_;
     ReleaseSRWLockExclusive(&lock_);
@@ -237,4 +241,4 @@ LONG CaptureIpcClient::GetLogLevel() {
     return lvl;
 }
 
-} // namespace rd
+} // namespace dcf

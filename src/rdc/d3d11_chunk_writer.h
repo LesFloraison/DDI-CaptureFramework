@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace rd {
+namespace dcf {
 
 struct D3D11InitParamsData {
     D3D_DRIVER_TYPE    driverType       = D3D_DRIVER_TYPE_HARDWARE;
@@ -36,7 +36,7 @@ struct InitialContentsNeededEntry {
     bool       written = true;
 };
 
-// ID-based mirror of RenderDuck's D3D11RenderState for CaptureBegin serialization
+// ID-based mirror of RenderDoc's D3D11RenderState for CaptureBegin serialization
 struct D3D11PipelineStateSnapshot {
     static constexpr uint32_t kNumVBs        = D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT; // 32
     static constexpr uint32_t kNumCBs        = D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT; // 14
@@ -116,7 +116,7 @@ struct TextureSubresourcePayload {
     uint32_t    depthPitch = 0;
 };
 
-// Stateless 1:1 D3D11 RDC wire chunk encoders matching RenderDuck v1.44 (section version 0x14).
+// Stateless 1:1 D3D11 RDC wire chunk encoders matching RenderDoc D3D11 section version 0x14.
 namespace d3d11_rdc {
 
 // --- System & Device Lifecycle Chunks ---
@@ -313,4 +313,4 @@ void WriteFlush(ByteStream& out, ResourceId ctxId);
 void WriteSwapchainPresent(ByteStream& out, ResourceId ctxId, uint32_t syncInterval, uint32_t flags);
 
 } // namespace d3d11_rdc
-} // namespace rd
+} // namespace dcf

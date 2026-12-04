@@ -7,7 +7,7 @@
 #include <cwctype>
 #include <sstream>
 
-namespace rd_launcher {
+namespace dcf_launcher {
 namespace {
 
 bool IsPidAlive(DWORD pid) {
@@ -73,7 +73,7 @@ ControlHost::~ControlHost() {
 
 bool ControlHost::Start(const LauncherSettings& settings,
                         const TargetPreset* activePreset,
-                        rd_ctl::CaptureEventCallback onCaptureEvent) {
+                        dcf_ctl::CaptureEventCallback onCaptureEvent) {
     Stop();
 
     SECURITY_ATTRIBUTES sa = {};
@@ -86,27 +86,27 @@ bool ControlHost::Start(const LauncherSettings& settings,
     }
 
     hMap_ = CreateFileMappingW(INVALID_HANDLE_VALUE, pSD ? &sa : nullptr,
-                               PAGE_READWRITE, 0, sizeof(rd_drv::RdDrvSharedControl),
-                               rd_drv::kSharedMemName);
+                               PAGE_READWRITE, 0, sizeof(dcf_drv::DcfSharedControl),
+                               dcf_drv::kSharedMemName);
     DWORD createErr = GetLastError();
     if (pSD) LocalFree(pSD);
     if (!hMap_) {
         return false;
     }
 
-    ctl_ = static_cast<rd_drv::RdDrvSharedControl*>(
+    ctl_ = static_cast<dcf_drv::DcfSharedControl*>(
         MapViewOfFile(hMap_, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0,
-                      sizeof(rd_drv::RdDrvSharedControl)));
+                      sizeof(dcf_drv::DcfSharedControl)));
     if (!ctl_) {
         Stop();
         return false;
     }
 
-    if (createErr != ERROR_ALREADY_EXISTS || !rd_drv::IsSharedControlValid(ctl_)) {
+    if (createErr != ERROR_ALREADY_EXISTS || !dcf_drv::IsSharedControlValid(ctl_)) {
         ZeroMemory(ctl_, sizeof(*ctl_));
-        ctl_->magic      = rd_drv::kSharedMagic;
-        ctl_->version    = rd_drv::kSharedVersion;
-        ctl_->structSize = sizeof(rd_drv::RdDrvSharedControl);
+        ctl_->magic      = dcf_drv::kSharedMagic;
+        ctl_->version    = dcf_drv::kSharedVersion;
+        ctl_->structSize = sizeof(dcf_drv::DcfSharedControl);
     }
 
     ApplySettings(settings, activePreset);
@@ -143,10 +143,10 @@ void ControlHost::ApplySettings(const LauncherSettings& settings, const TargetPr
 
     if (!settings.captureDir.empty()) {
         EnsureDirectoryTree(settings.captureDir);
-        wcsncpy_s(ctl_->captureDir, rd_drv::kMaxPathLen, settings.captureDir.c_str(), _TRUNCATE);
+        wcsncpy_s(ctl_->captureDir, dcf_drv::kMaxPathLen, settings.captureDir.c_str(), _TRUNCATE);
     }
 
-    const int mode = activePreset ? activePreset->filterMode : rd_drv::MODE_WHITELIST;
+    const int mode = activePreset ? activePreset->filterMode : dcf_drv::MODE_WHITELIST;
     InterlockedExchange(&ctl_->mode, mode);
 
     std::wstring wlCsv = activePreset ? activePreset->whitelistCsv : L"";
@@ -155,11 +155,11 @@ void ControlHost::ApplySettings(const LauncherSettings& settings, const TargetPr
     }
 
     const auto items = ParseCsvLower(wlCsv);
-    const LONG count = static_cast<LONG>(std::min<size_t>(items.size(), rd_drv::kMaxWhitelist));
+    const LONG count = static_cast<LONG>(std::min<size_t>(items.size(), dcf_drv::kMaxWhitelist));
     for (LONG i = 0; i < count; ++i) {
-        wcsncpy_s(ctl_->whitelist[i], rd_drv::kMaxExeNameLen, items[static_cast<size_t>(i)].c_str(), _TRUNCATE);
+        wcsncpy_s(ctl_->whitelist[i], dcf_drv::kMaxExeNameLen, items[static_cast<size_t>(i)].c_str(), _TRUNCATE);
     }
-    for (LONG i = count; i < static_cast<LONG>(rd_drv::kMaxWhitelist); ++i) {
+    for (LONG i = count; i < static_cast<LONG>(dcf_drv::kMaxWhitelist); ++i) {
         ctl_->whitelist[i][0] = L'\0';
     }
     InterlockedExchange(&ctl_->whitelistCount, count);
@@ -187,7 +187,7 @@ std::vector<ProcessSnapshot> ControlHost::PollProcesses() {
     const ULONGLONG nowMs = GetTickCount64();
     std::unordered_map<DWORD, bool> seen;
 
-    for (uint32_t i = 0; i < rd_drv::kMaxProcs; ++i) {
+    for (uint32_t i = 0; i < dcf_drv::kMaxProcs; ++i) {
         auto& e = ctl_->procs[i];
         if (InterlockedCompareExchange(&e.inUse, 0, 0) == 0) continue;
 
@@ -200,7 +200,7 @@ std::vector<ProcessSnapshot> ControlHost::PollProcesses() {
         ProcessSnapshot snap;
         snap.pid             = pid;
         snap.exeName         = e.exeName;
-        snap.state           = static_cast<rd_drv::CaptureState>(InterlockedCompareExchange(&e.captureState, 0, 0));
+        snap.state           = static_cast<dcf_drv::CaptureState>(InterlockedCompareExchange(&e.captureState, 0, 0));
         snap.frameCount      = InterlockedCompareExchange64(&e.frameCount, 0, 0);
         snap.captureCount    = InterlockedCompareExchange(&e.captureCount, 0, 0);
         snap.lastCapturePath = e.lastCapturePath;
@@ -239,7 +239,7 @@ std::vector<ProcessSnapshot> ControlHost::PollProcesses() {
 
 bool ControlHost::TriggerCapturePid(DWORD pid) {
     if (!ctl_ || pid == 0) return false;
-    for (uint32_t i = 0; i < rd_drv::kMaxProcs; ++i) {
+    for (uint32_t i = 0; i < dcf_drv::kMaxProcs; ++i) {
         auto& e = ctl_->procs[i];
         if (InterlockedCompareExchange(&e.inUse, 0, 0) != 0 &&
             static_cast<DWORD>(InterlockedCompareExchange(&e.pid, 0, 0)) == pid) {
@@ -267,10 +267,10 @@ ReadinessStatus ControlHost::EvaluateReadiness(const SystemHealthStatus& health,
     bool hasError     = false;
     for (const auto& p : procs) {
         if (p.frameCount > 0) ++rs.activeCount;
-        if (p.state == rd_drv::CAP_RECORDING || p.state == rd_drv::CAP_FLUSHING ||
-            p.state == rd_drv::CAP_ARMED) {
+        if (p.state == dcf_drv::CAP_RECORDING || p.state == dcf_drv::CAP_FLUSHING ||
+            p.state == dcf_drv::CAP_ARMED) {
             hasCapturing = true;
-        } else if (p.state == rd_drv::CAP_ERROR) {
+        } else if (p.state == dcf_drv::CAP_ERROR) {
             hasError = true;
         }
     }
@@ -285,7 +285,7 @@ ReadinessStatus ControlHost::EvaluateReadiness(const SystemHealthStatus& health,
     if (!ringRunning) {
         rs.level    = ReadinessLevel::NotReady;
         rs.headline = L"NOT READY - Out-of-Process Ring Sink Stopped";
-        rs.detail   = L"32 MiB shared-memory ring sink (Local\\RdDrvDataRing_v1) is inactive.";
+        rs.detail   = L"32 MiB shared-memory ring sink (Local\\DcfDataRing_v1) is inactive.";
         return rs;
     }
 
@@ -334,4 +334,4 @@ ReadinessStatus ControlHost::EvaluateReadiness(const SystemHealthStatus& health,
     return rs;
 }
 
-} // namespace rd_launcher
+} // namespace dcf_launcher

@@ -11,7 +11,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace rd_launcher {
+namespace dcf_launcher {
 
 enum class ReadinessLevel {
     NotReady  = 0,
@@ -32,14 +32,14 @@ struct ReadinessStatus {
 struct ProcessSnapshot {
     DWORD                pid          = 0;
     std::wstring         exeName;
-    rd_drv::CaptureState state        = rd_drv::CAP_IDLE;
+    dcf_drv::CaptureState state        = dcf_drv::CAP_IDLE;
     int64_t              frameCount   = 0;
     double               fps          = 0.0;
     int32_t              captureCount = 0;
     std::wstring         lastCapturePath;
 };
 
-// Hosts Local\RdDrvSharedCtl_v1 + embedded 32 MiB CaptureRingSink inside rd_launcher.exe.
+// Hosts Local\DcfSharedCtl_v1 + embedded 32 MiB CaptureRingSink inside dcf_launcher.exe.
 class ControlHost {
 public:
     ControlHost() = default;
@@ -50,7 +50,7 @@ public:
 
     bool Start(const LauncherSettings& settings,
                const TargetPreset* activePreset,
-               rd_ctl::CaptureEventCallback onCaptureEvent);
+               dcf_ctl::CaptureEventCallback onCaptureEvent);
     void Stop();
 
     void ApplySettings(const LauncherSettings& settings, const TargetPreset* activePreset);
@@ -75,10 +75,10 @@ private:
     };
 
     HANDLE                             hMap_       = nullptr;
-    rd_drv::RdDrvSharedControl*        ctl_        = nullptr;
-    rd_ctl::CaptureRingSink            ringSink_;
+    dcf_drv::DcfSharedControl*        ctl_        = nullptr;
+    dcf_ctl::CaptureRingSink            ringSink_;
     bool                               hotkeyWasDown_ = false;
     std::unordered_map<DWORD, FpsTrack> fpsTracks_;
 };
 
-} // namespace rd_launcher
+} // namespace dcf_launcher

@@ -101,7 +101,7 @@ int main(int argc, char** argv) {
 
     RECT rc = { 0, 0, 512, 512 };
     AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
-    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"renderduck_drv sample_advanced (D3D11)",
+    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"DDI-CaptureFramework sample_advanced (D3D11)",
                                 WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                                 CW_USEDEFAULT, CW_USEDEFAULT,
                                 rc.right - rc.left, rc.bottom - rc.top,

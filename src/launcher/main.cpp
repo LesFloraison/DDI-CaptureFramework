@@ -8,9 +8,9 @@ namespace {
 
 LONG WINAPI LauncherUnhandledExceptionFilter(EXCEPTION_POINTERS* /*ex*/) {
     std::wstring repoRoot;
-    if (rd_launcher::FindRepoRoot(repoRoot)) {
+    if (dcf_launcher::FindRepoRoot(repoRoot)) {
         std::wstring msg;
-        rd_launcher::EmergencyRestoreRegistryNative(repoRoot, msg);
+        dcf_launcher::EmergencyRestoreRegistryNative(repoRoot, msg);
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -26,7 +26,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*lp
     icc.dwICC  = ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES;
     InitCommonControlsEx(&icc);
 
-    rd_launcher::LauncherApp app(hInstance);
+    dcf_launcher::LauncherApp app(hInstance);
     int exitCode = 1;
     if (app.Create()) {
         exitCode = app.RunMessageLoop();

@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-namespace rd {
+namespace dcf {
 
 // WDK-independent representation of a DDI stage I/O signature entry
 // (maps 1:1 from D3D10DDIARG_SIGNATURE_ENTRY / D3D11_1DDIARG_SIGNATURE_ENTRY2).
@@ -72,4 +72,4 @@ bool ParseDxbcInputSignature(const void* dxbc, size_t size, std::vector<DxbcSigP
 // Parses OSGN or OSG1 from a DXBC container (useful for Stream-Out / diagnostics).
 bool ParseDxbcOutputSignature(const void* dxbc, size_t size, std::vector<DxbcSigParam>& outParams);
 
-} // namespace rd
+} // namespace dcf

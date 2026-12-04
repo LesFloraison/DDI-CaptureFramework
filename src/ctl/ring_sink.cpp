@@ -1,5 +1,6 @@
 #include "ctl/ring_sink.h"
 
+#include "common/paths.h"
 #include "rdc/rdc_writer.h"
 
 #include <sddl.h>
@@ -8,7 +9,7 @@
 #include <cstring>
 #include <string>
 
-namespace rd_ctl {
+namespace dcf_ctl {
 namespace {
 
 bool IsPidAlive(DWORD pid) {
@@ -73,7 +74,7 @@ void CaptureRingSink::NotifyEvent(const CaptureCompletedEvent& ev) {
     }
 }
 
-bool CaptureRingSink::Start(const rd_drv::RdDrvSharedControl* ctl) {
+bool CaptureRingSink::Start(const dcf_drv::DcfSharedControl* ctl) {
     if (!ctl) return false;
     Stop();
 
@@ -85,13 +86,13 @@ bool CaptureRingSink::Start(const rd_drv::RdDrvSharedControl* ctl) {
     const bool hasSa = CreatePermissiveSecAttrs(pSD, sa);
     LPSECURITY_ATTRIBUTES pSa = hasSa ? &sa : nullptr;
 
-    const DWORD sizeHi = static_cast<DWORD>(rd_drv::kDataRingTotalBytes >> 32);
-    const DWORD sizeLo = static_cast<DWORD>(rd_drv::kDataRingTotalBytes & 0xFFFFFFFFULL);
+    const DWORD sizeHi = static_cast<DWORD>(dcf_drv::kDataRingTotalBytes >> 32);
+    const DWORD sizeLo = static_cast<DWORD>(dcf_drv::kDataRingTotalBytes & 0xFFFFFFFFULL);
     hMap_ = CreateFileMappingW(INVALID_HANDLE_VALUE, pSa, PAGE_READWRITE,
-                               sizeHi, sizeLo, rd_drv::kDataRingMemName);
+                               sizeHi, sizeLo, dcf_drv::kDataRingMemName);
     if (hMap_) {
-        hDataEvent_  = CreateEventW(pSa, FALSE, FALSE, rd_drv::kDataRingDataEventName);
-        hSpaceEvent_ = CreateEventW(pSa, FALSE, FALSE, rd_drv::kDataRingSpaceEventName);
+        hDataEvent_  = CreateEventW(pSa, FALSE, FALSE, dcf_drv::kDataRingDataEventName);
+        hSpaceEvent_ = CreateEventW(pSa, FALSE, FALSE, dcf_drv::kDataRingSpaceEventName);
     }
 
     if (pSD) LocalFree(pSD);
@@ -103,21 +104,21 @@ bool CaptureRingSink::Start(const rd_drv::RdDrvSharedControl* ctl) {
 
     base_ = static_cast<uint8_t*>(
         MapViewOfFile(hMap_, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0,
-                      static_cast<SIZE_T>(rd_drv::kDataRingTotalBytes)));
+                      static_cast<SIZE_T>(dcf_drv::kDataRingTotalBytes)));
     if (!base_) {
         Stop();
         return false;
     }
 
-    hdr_ = reinterpret_cast<rd_drv::RdDrvDataRingHeader*>(base_);
-    dataBase_ = base_ + rd_drv::kDataRingHeaderSize;
+    hdr_ = reinterpret_cast<dcf_drv::DcfDataRingHeader*>(base_);
+    dataBase_ = base_ + dcf_drv::kDataRingHeaderSize;
 
     ZeroMemory(hdr_, sizeof(*hdr_));
-    hdr_->magic      = rd_drv::kDataRingMagic;
-    hdr_->version    = rd_drv::kDataRingVersion;
-    hdr_->headerSize = rd_drv::kDataRingHeaderSize;
-    hdr_->capacity   = rd_drv::kDataRingCapacity;
-    hdr_->sessionState = rd_drv::RING_IDLE;
+    hdr_->magic      = dcf_drv::kDataRingMagic;
+    hdr_->version    = dcf_drv::kDataRingVersion;
+    hdr_->headerSize = dcf_drv::kDataRingHeaderSize;
+    hdr_->capacity   = dcf_drv::kDataRingCapacity;
+    hdr_->sessionState = dcf_drv::RING_IDLE;
     InterlockedExchange64(&hdr_->daemonAliveTickMs, static_cast<LONG64>(GetTickCount64()));
 
     hThread_ = CreateThread(nullptr, 0, WorkerThreadProc, this, 0, nullptr);
@@ -175,7 +176,9 @@ DWORD WINAPI CaptureRingSink::WorkerThreadProc(LPVOID param) {
 std::wstring CaptureRingSink::BuildOutputFilePath(DWORD pid,
                                                   uint32_t frameNumber,
                                                   const wchar_t* exeName) const {
-    std::wstring dir = L"D:\\AGYrepo\\renderduck_drv\\captures";
+    wchar_t defaultDir[MAX_PATH] = {};
+    dcf_drv::GetDefaultCaptureDir(nullptr, defaultDir, MAX_PATH);
+    std::wstring dir = defaultDir;
     if (ctl_ && ctl_->captureDir[0] != L'\0') {
         dir = ctl_->captureDir;
     }
@@ -212,19 +215,19 @@ void CaptureRingSink::ProcessOneSession() {
     const uint32_t frameNum = hdr_->frameNumber;
     const uint64_t timeBase = hdr_->timeBase;
     const double   timeFreq = hdr_->timeFreq;
-    wchar_t exeCopy[rd_drv::kMaxExeNameLen] = {};
-    wcsncpy_s(exeCopy, rd_drv::kMaxExeNameLen, hdr_->exeName, _TRUNCATE);
+    wchar_t exeCopy[dcf_drv::kMaxExeNameLen] = {};
+    wcsncpy_s(exeCopy, dcf_drv::kMaxExeNameLen, hdr_->exeName, _TRUNCATE);
 
     const std::wstring outPath = BuildOutputFilePath(pid, frameNum, exeCopy);
     const ULONGLONG tStartMs = GetTickCount64();
 
-    rd::RdcStreamingWriter writer;
+    dcf::RdcStreamingWriter writer;
     if (!writer.Begin(outPath, timeBase, timeFreq, nullptr, true)) {
         const DWORD err = GetLastError();
         fprintf(stderr, "[sink] Failed to open output RDC '%ls' (err=%lu)\n",
                 outPath.c_str(), err);
         fflush(stderr);
-        InterlockedExchange(&hdr_->sessionState, rd_drv::RING_DONE_ERR);
+        InterlockedExchange(&hdr_->sessionState, dcf_drv::RING_DONE_ERR);
         SetEvent(hSpaceEvent_);
 
         CaptureCompletedEvent ev = {};
@@ -249,7 +252,7 @@ void CaptureRingSink::ProcessOneSession() {
         const LONG64 wPos = InterlockedCompareExchange64(&hdr_->writePos, 0, 0);
         const LONG64 rPos = InterlockedCompareExchange64(&hdr_->readPos, 0, 0);
 
-        if (state == rd_drv::RING_ABORT) {
+        if (state == dcf_drv::RING_ABORT) {
             aborted = true;
             break;
         }
@@ -258,8 +261,8 @@ void CaptureRingSink::ProcessOneSession() {
             // Drain up to 4 MiB per step so SpaceAvail signals frequently
             const uint64_t pending = static_cast<uint64_t>(wPos - rPos);
             const size_t step = static_cast<size_t>(std::min<uint64_t>(pending, 4u * 1024u * 1024u));
-            const size_t ringOff = static_cast<size_t>(static_cast<uint64_t>(rPos) & rd_drv::kDataRingMask);
-            const size_t firstPart = std::min(step, static_cast<size_t>(rd_drv::kDataRingCapacity) - ringOff);
+            const size_t ringOff = static_cast<size_t>(static_cast<uint64_t>(rPos) & dcf_drv::kDataRingMask);
+            const size_t firstPart = std::min(step, static_cast<size_t>(dcf_drv::kDataRingCapacity) - ringOff);
             const size_t secondPart = step - firstPart;
 
             MemoryBarrier();
@@ -274,7 +277,7 @@ void CaptureRingSink::ProcessOneSession() {
             continue;
         }
 
-        if (state == rd_drv::RING_EOF) {
+        if (state == dcf_drv::RING_EOF) {
             break;
         }
 
@@ -291,9 +294,9 @@ void CaptureRingSink::ProcessOneSession() {
     }
 
     if (writeOk && !aborted && !producerDead && writer.Finish()) {
-        wcsncpy_s(hdr_->outFilePath, rd_drv::kMaxPathLen, outPath.c_str(), _TRUNCATE);
+        wcsncpy_s(hdr_->outFilePath, dcf_drv::kMaxPathLen, outPath.c_str(), _TRUNCATE);
         MemoryBarrier();
-        InterlockedExchange(&hdr_->sessionState, rd_drv::RING_DONE_OK);
+        InterlockedExchange(&hdr_->sessionState, dcf_drv::RING_DONE_OK);
         SetEvent(hSpaceEvent_);
 
         const ULONGLONG elapsedMs = GetTickCount64() - tStartMs;
@@ -318,10 +321,10 @@ void CaptureRingSink::ProcessOneSession() {
     } else {
         writer.Abort();
         if (producerDead) {
-            InterlockedExchange(&hdr_->sessionState, rd_drv::RING_IDLE);
+            InterlockedExchange(&hdr_->sessionState, dcf_drv::RING_IDLE);
             InterlockedExchange(&hdr_->activePid, 0);
         } else {
-            InterlockedExchange(&hdr_->sessionState, rd_drv::RING_DONE_ERR);
+            InterlockedExchange(&hdr_->sessionState, dcf_drv::RING_DONE_ERR);
         }
         SetEvent(hSpaceEvent_);
         const char* reason = producerDead ? "producer exited" : (aborted ? "aborted" : "write error");
@@ -346,15 +349,15 @@ void CaptureRingSink::RunLoop() {
         InterlockedExchange64(&hdr_->daemonAliveTickMs, static_cast<LONG64>(GetTickCount64()));
 
         const LONG state = InterlockedCompareExchange(&hdr_->sessionState, 0, 0);
-        if (state == rd_drv::RING_ACTIVE || state == rd_drv::RING_EOF) {
+        if (state == dcf_drv::RING_ACTIVE || state == dcf_drv::RING_EOF) {
             ProcessOneSession();
             continue;
         }
 
-        if (state == rd_drv::RING_DONE_OK || state == rd_drv::RING_DONE_ERR || state == rd_drv::RING_ABORT) {
+        if (state == dcf_drv::RING_DONE_OK || state == dcf_drv::RING_DONE_ERR || state == dcf_drv::RING_ABORT) {
             const LONG pid = InterlockedCompareExchange(&hdr_->activePid, 0, 0);
             if (pid == 0 || !IsPidAlive(static_cast<DWORD>(pid))) {
-                InterlockedExchange(&hdr_->sessionState, rd_drv::RING_IDLE);
+                InterlockedExchange(&hdr_->sessionState, dcf_drv::RING_IDLE);
                 InterlockedExchange(&hdr_->activePid, 0);
             } else {
                 WaitForSingleObject(hDataEvent_, 20);
@@ -372,4 +375,4 @@ void CaptureRingSink::RunLoop() {
     }
 }
 
-} // namespace rd_ctl
+} // namespace dcf_ctl

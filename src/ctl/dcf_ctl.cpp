@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include "common/ipc_protocol.h"
+#include "common/paths.h"
 #include "common/process_filter.h"
 #include "ctl/ring_sink.h"
 
@@ -23,27 +24,27 @@ BOOL WINAPI ConsoleCtrlHandler(DWORD ctrlType) {
 
 const char* ModeToString(LONG mode) {
     switch (mode) {
-        case rd_drv::MODE_DISABLED:  return "disabled";
-        case rd_drv::MODE_WHITELIST: return "whitelist";
-        case rd_drv::MODE_WILDCARD:  return "wildcard (*)";
+        case dcf_drv::MODE_DISABLED:  return "disabled";
+        case dcf_drv::MODE_WHITELIST: return "whitelist";
+        case dcf_drv::MODE_WILDCARD:  return "wildcard (*)";
         default: return "unknown";
     }
 }
 
 const char* StateToString(LONG st) {
     switch (st) {
-        case rd_drv::CAP_IDLE:      return "Idle";
-        case rd_drv::CAP_ARMED:     return "Armed";
-        case rd_drv::CAP_RECORDING: return "Recording";
-        case rd_drv::CAP_FLUSHING:  return "Flushing";
-        case rd_drv::CAP_ERROR:     return "Error";
+        case dcf_drv::CAP_IDLE:      return "Idle";
+        case dcf_drv::CAP_ARMED:     return "Armed";
+        case dcf_drv::CAP_RECORDING: return "Recording";
+        case dcf_drv::CAP_FLUSHING:  return "Flushing";
+        case dcf_drv::CAP_ERROR:     return "Error";
         default: return "Unknown";
     }
 }
 
 struct SharedHandle {
     HANDLE hMap = nullptr;
-    rd_drv::RdDrvSharedControl* ctl = nullptr;
+    dcf_drv::DcfSharedControl* ctl = nullptr;
 
     ~SharedHandle() {
         if (ctl) UnmapViewOfFile(ctl);
@@ -51,11 +52,11 @@ struct SharedHandle {
     }
 
     bool OpenExisting() {
-        hMap = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, rd_drv::kSharedMemName);
+        hMap = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, dcf_drv::kSharedMemName);
         if (!hMap) return false;
-        ctl = static_cast<rd_drv::RdDrvSharedControl*>(
-            MapViewOfFile(hMap, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(rd_drv::RdDrvSharedControl)));
-        if (!ctl || !rd_drv::IsSharedControlValid(ctl)) return false;
+        ctl = static_cast<dcf_drv::DcfSharedControl*>(
+            MapViewOfFile(hMap, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(dcf_drv::DcfSharedControl)));
+        if (!ctl || !dcf_drv::IsSharedControlValid(ctl)) return false;
         return true;
     }
 
@@ -71,69 +72,69 @@ struct SharedHandle {
         }
 
         hMap = CreateFileMappingW(INVALID_HANDLE_VALUE, pSD ? &sa : nullptr,
-                                  PAGE_READWRITE, 0, sizeof(rd_drv::RdDrvSharedControl),
-                                  rd_drv::kSharedMemName);
+                                  PAGE_READWRITE, 0, sizeof(dcf_drv::DcfSharedControl),
+                                  dcf_drv::kSharedMemName);
         DWORD createErr = GetLastError();
         if (pSD) LocalFree(pSD);
         if (!hMap) return false;
 
-        ctl = static_cast<rd_drv::RdDrvSharedControl*>(
-            MapViewOfFile(hMap, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(rd_drv::RdDrvSharedControl)));
+        ctl = static_cast<dcf_drv::DcfSharedControl*>(
+            MapViewOfFile(hMap, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(dcf_drv::DcfSharedControl)));
         if (!ctl) return false;
 
-        if (createErr != ERROR_ALREADY_EXISTS || !rd_drv::IsSharedControlValid(ctl)) {
+        if (createErr != ERROR_ALREADY_EXISTS || !dcf_drv::IsSharedControlValid(ctl)) {
             ZeroMemory(ctl, sizeof(*ctl));
-            ctl->magic      = rd_drv::kSharedMagic;
-            ctl->version    = rd_drv::kSharedVersion;
-            ctl->structSize = sizeof(rd_drv::RdDrvSharedControl);
-            ctl->mode       = rd_drv::MODE_WHITELIST;
+            ctl->magic      = dcf_drv::kSharedMagic;
+            ctl->version    = dcf_drv::kSharedVersion;
+            ctl->structSize = sizeof(dcf_drv::DcfSharedControl);
+            ctl->mode       = dcf_drv::MODE_WHITELIST;
             ctl->hotkeyVk   = VK_F12;
             ctl->logLevel   = 2;
-            wcsncpy_s(ctl->captureDir, L"D:\\AGYrepo\\renderduck_drv\\captures", _TRUNCATE);
+            dcf_drv::GetDefaultCaptureDir(nullptr, ctl->captureDir, dcf_drv::kMaxPathLen);
         }
         return true;
     }
 };
 
-void AddToWhitelist(rd_drv::RdDrvSharedControl* ctl, const wchar_t* exeName) {
-    wchar_t lower[rd_drv::kMaxExeNameLen] = {};
+void AddToWhitelist(dcf_drv::DcfSharedControl* ctl, const wchar_t* exeName) {
+    wchar_t lower[dcf_drv::kMaxExeNameLen] = {};
     size_t i = 0;
-    for (; exeName[i] && i + 1 < rd_drv::kMaxExeNameLen; ++i) {
+    for (; exeName[i] && i + 1 < dcf_drv::kMaxExeNameLen; ++i) {
         lower[i] = static_cast<wchar_t>(towlower(exeName[i]));
     }
     lower[i] = L'\0';
     if (lower[0] == L'\0') return;
 
     LONG count = ctl->whitelistCount;
-    for (LONG k = 0; k < count && k < static_cast<LONG>(rd_drv::kMaxWhitelist); ++k) {
-        if (rd_drv::EqualsIgnoreCase(ctl->whitelist[k], lower)) {
+    for (LONG k = 0; k < count && k < static_cast<LONG>(dcf_drv::kMaxWhitelist); ++k) {
+        if (dcf_drv::EqualsIgnoreCase(ctl->whitelist[k], lower)) {
             return; // already present
         }
     }
-    if (count < static_cast<LONG>(rd_drv::kMaxWhitelist)) {
+    if (count < static_cast<LONG>(dcf_drv::kMaxWhitelist)) {
         wcsncpy_s(ctl->whitelist[count], lower, _TRUNCATE);
         InterlockedExchange(&ctl->whitelistCount, count + 1);
     }
 }
 
-void PrintStatus(const rd_drv::RdDrvSharedControl* ctl) {
-    printf("Control plane active (%ls)\n", rd_drv::kSharedMemName);
+void PrintStatus(const dcf_drv::DcfSharedControl* ctl) {
+    printf("Control plane active (%ls)\n", dcf_drv::kSharedMemName);
     printf("  Mode       : %s\n", ModeToString(ctl->mode));
     printf("  CaptureDir : %ls\n", ctl->captureDir);
     printf("  Hotkey VK  : 0x%02lX\n", ctl->hotkeyVk);
     printf("  LogLevel   : %ld\n", ctl->logLevel);
     printf("  GlobalSeq  : %ld\n", ctl->globalTriggerSeq);
     printf("  Whitelist (%ld):\n", ctl->whitelistCount);
-    for (LONG i = 0; i < ctl->whitelistCount && i < static_cast<LONG>(rd_drv::kMaxWhitelist); ++i) {
+    for (LONG i = 0; i < ctl->whitelistCount && i < static_cast<LONG>(dcf_drv::kMaxWhitelist); ++i) {
         printf("    - %ls\n", ctl->whitelist[i]);
     }
 }
 
-void PrintProcesses(rd_drv::RdDrvSharedControl* ctl) {
+void PrintProcesses(dcf_drv::DcfSharedControl* ctl) {
     printf("%-8s %-28s %-10s %-10s %-8s %s\n",
            "PID", "EXE", "STATE", "FRAMES", "CAPS", "LAST_CAPTURE");
     int live = 0;
-    for (uint32_t i = 0; i < rd_drv::kMaxProcs; ++i) {
+    for (uint32_t i = 0; i < dcf_drv::kMaxProcs; ++i) {
         auto& p = ctl->procs[i];
         if (!p.inUse) continue;
         // Clean up stale entries whose process already exited
@@ -158,16 +159,16 @@ void PrintProcesses(rd_drv::RdDrvSharedControl* ctl) {
 
 void PrintUsage() {
     printf(
-        "rd_ctl - RenderDuck D3D11 Driver Proxy Control Plane\n"
+        "dcf_ctl - DDI-CaptureFramework D3D11 Driver Proxy Control Plane\n"
         "Usage:\n"
-        "  rd_ctl daemon [--mode disabled|whitelist|wildcard] [--allow a.exe,b.exe] [--out <dir>] [--log 0..3]\n"
-        "  rd_ctl status\n"
-        "  rd_ctl mode <disabled|whitelist|wildcard>\n"
-        "  rd_ctl allow <exe1> [exe2 ...]\n"
-        "  rd_ctl clear\n"
-        "  rd_ctl out <dir>\n"
-        "  rd_ctl list\n"
-        "  rd_ctl capture [--pid <pid> | --exe <name> | --all]\n");
+        "  dcf_ctl daemon [--mode disabled|whitelist|wildcard] [--allow a.exe,b.exe] [--out <dir>] [--log 0..3]\n"
+        "  dcf_ctl status\n"
+        "  dcf_ctl mode <disabled|whitelist|wildcard>\n"
+        "  dcf_ctl allow <exe1> [exe2 ...]\n"
+        "  dcf_ctl clear\n"
+        "  dcf_ctl out <dir>\n"
+        "  dcf_ctl list\n"
+        "  dcf_ctl capture [--pid <pid> | --exe <name> | --all]\n");
 }
 
 } // namespace
@@ -190,9 +191,9 @@ int wmain(int argc, wchar_t** argv) {
         for (int i = 2; i < argc; ++i) {
             if (wcscmp(argv[i], L"--mode") == 0 && i + 1 < argc) {
                 const wchar_t* m = argv[++i];
-                if (wcscmp(m, L"disabled") == 0)       InterlockedExchange(&sh.ctl->mode, rd_drv::MODE_DISABLED);
-                else if (wcscmp(m, L"whitelist") == 0) InterlockedExchange(&sh.ctl->mode, rd_drv::MODE_WHITELIST);
-                else if (wcscmp(m, L"wildcard") == 0)  InterlockedExchange(&sh.ctl->mode, rd_drv::MODE_WILDCARD);
+                if (wcscmp(m, L"disabled") == 0)       InterlockedExchange(&sh.ctl->mode, dcf_drv::MODE_DISABLED);
+                else if (wcscmp(m, L"whitelist") == 0) InterlockedExchange(&sh.ctl->mode, dcf_drv::MODE_WHITELIST);
+                else if (wcscmp(m, L"wildcard") == 0)  InterlockedExchange(&sh.ctl->mode, dcf_drv::MODE_WILDCARD);
             } else if (wcscmp(argv[i], L"--allow") == 0 && i + 1 < argc) {
                 std::wstring list = argv[++i];
                 size_t start = 0;
@@ -214,7 +215,7 @@ int wmain(int argc, wchar_t** argv) {
 
         CreateDirectoryW(sh.ctl->captureDir, nullptr);
 
-        rd_ctl::CaptureRingSink ringSink;
+        dcf_ctl::CaptureRingSink ringSink;
         if (!ringSink.Start(sh.ctl)) {
             fprintf(stderr, "Failed to start shared-memory capture ring sink (err=%lu)\n", GetLastError());
             return 1;
@@ -223,7 +224,7 @@ int wmain(int argc, wchar_t** argv) {
         SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
 
         PrintStatus(sh.ctl);
-        printf("Daemon running (ring offload active: %ls, 32 MiB).\n", rd_drv::kDataRingMemName);
+        printf("Daemon running (ring offload active: %ls, 32 MiB).\n", dcf_drv::kDataRingMemName);
         printf("Press F12 in any attached DX11 window to trigger capture, or Ctrl+C to exit.\n");
         fflush(stdout);
 
@@ -249,7 +250,7 @@ int wmain(int argc, wchar_t** argv) {
 
     SharedHandle sh;
     if (!sh.OpenExisting()) {
-        fprintf(stderr, "Shared memory control plane is not running. Start 'rd_ctl daemon' first.\n");
+        fprintf(stderr, "Shared memory control plane is not running. Start 'dcf_ctl daemon' first.\n");
         return 1;
     }
 
@@ -263,9 +264,9 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (wcscmp(cmd, L"mode") == 0 && argc >= 3) {
         const wchar_t* m = argv[2];
-        if (wcscmp(m, L"disabled") == 0)       InterlockedExchange(&sh.ctl->mode, rd_drv::MODE_DISABLED);
-        else if (wcscmp(m, L"whitelist") == 0) InterlockedExchange(&sh.ctl->mode, rd_drv::MODE_WHITELIST);
-        else if (wcscmp(m, L"wildcard") == 0)  InterlockedExchange(&sh.ctl->mode, rd_drv::MODE_WILDCARD);
+        if (wcscmp(m, L"disabled") == 0)       InterlockedExchange(&sh.ctl->mode, dcf_drv::MODE_DISABLED);
+        else if (wcscmp(m, L"whitelist") == 0) InterlockedExchange(&sh.ctl->mode, dcf_drv::MODE_WHITELIST);
+        else if (wcscmp(m, L"wildcard") == 0)  InterlockedExchange(&sh.ctl->mode, dcf_drv::MODE_WILDCARD);
         else { fprintf(stderr, "Invalid mode: %ls\n", m); return 1; }
         printf("Mode set to %s\n", ModeToString(sh.ctl->mode));
         return 0;
@@ -297,7 +298,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (wcscmp(argv[2], L"--pid") == 0 && argc >= 4) {
             LONG targetPid = _wtol(argv[3]);
-            for (uint32_t i = 0; i < rd_drv::kMaxProcs; ++i) {
+            for (uint32_t i = 0; i < dcf_drv::kMaxProcs; ++i) {
                 if (sh.ctl->procs[i].inUse && sh.ctl->procs[i].pid == targetPid) {
                     LONG seq = InterlockedIncrement(&sh.ctl->procs[i].triggerSeq);
                     printf("Triggered capture for PID %ld (%ls), seq=%ld\n",
@@ -310,8 +311,8 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (wcscmp(argv[2], L"--exe") == 0 && argc >= 4) {
             int matched = 0;
-            for (uint32_t i = 0; i < rd_drv::kMaxProcs; ++i) {
-                if (sh.ctl->procs[i].inUse && rd_drv::EqualsIgnoreCase(sh.ctl->procs[i].exeName, argv[3])) {
+            for (uint32_t i = 0; i < dcf_drv::kMaxProcs; ++i) {
+                if (sh.ctl->procs[i].inUse && dcf_drv::EqualsIgnoreCase(sh.ctl->procs[i].exeName, argv[3])) {
                     LONG seq = InterlockedIncrement(&sh.ctl->procs[i].triggerSeq);
                     printf("Triggered capture for %ls (PID %ld), seq=%ld\n",
                            sh.ctl->procs[i].exeName, sh.ctl->procs[i].pid, seq);

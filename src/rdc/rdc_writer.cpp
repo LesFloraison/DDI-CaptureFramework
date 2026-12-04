@@ -7,7 +7,7 @@
 #include <algorithm>
 #include <cstring>
 
-namespace rd {
+namespace dcf {
 namespace {
 
 constexpr uint32_t MakeFourCC(char a, char b, char c, char d) {
@@ -19,7 +19,7 @@ constexpr uint32_t MakeFourCC(char a, char b, char c, char d) {
 
 constexpr uint64_t kRdcMagic           = MakeFourCC('R', 'D', 'O', 'C');
 constexpr uint32_t kRdcFileVersion     = 0x00000102u; // RDC v1.2
-constexpr uint64_t kD3D11SectionVer    = 0x14ULL;     // D3D11InitParams::CurrentVersion in RenderDuck v1.44
+constexpr uint64_t kD3D11SectionVer    = 0x14ULL;     // D3D11InitParams::CurrentVersion in RenderDoc v1.x
 constexpr size_t   kLz4BlockSize       = 1024u * 1024u;
 
 // MachineIdent bits matching RenderDoc's MachineIdent_Windows | MachineIdent_Arch_x86 | MachineIdent_64bit
@@ -27,7 +27,7 @@ constexpr uint64_t kMachineIdentWin64  = 0x10100001ULL;
 
 constexpr char     kDriverName[]       = "D3D11";
 constexpr uint8_t  kDriverNameLen      = sizeof(kDriverName); // includes null terminator (6)
-constexpr char     kSectionName[]      = "riderduck/internal/framecapture";
+constexpr char     kSectionName[]      = "renderdoc/internal/framecapture";
 constexpr uint32_t kSectionNameLen     = sizeof(kSectionName); // includes null terminator (32)
 
 #pragma pack(push, 1)
@@ -173,7 +173,7 @@ bool RdcStreamingWriter::Begin(const std::wstring& filePath,
                               sizeof(RdcCaptureMetaData) + kDriverNameLen +
                               sizeof(RdcCaptureTimeBase));
     std::memset(fileHdr.progVersion, 0, sizeof(fileHdr.progVersion));
-    static constexpr char kProgVer[] = "v1.44 drvcap";
+    static constexpr char kProgVer[] = "v1.44 dcfcap";
     std::memcpy(fileHdr.progVersion, kProgVer, sizeof(kProgVer));
 
     RdcBinarySectionHeader secHdr = {};
@@ -343,4 +343,4 @@ bool RdcFileWriter::WriteD3D11CaptureFile(const std::wstring& filePath,
     return writer.Finish();
 }
 
-} // namespace rd
+} // namespace dcf
