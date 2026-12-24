@@ -42,8 +42,11 @@ T readAt(std::span<const char> bytes, size_t offset) {
 
 // Check each version on the wire. The final color alone would not expose a
 // submission that had been dropped, duplicated or changed by a later Reset.
-void checkSubmissions(std::span<const char> stream, std::span<const UINT> instances) {
+void checkSubmissions(std::span<const char> stream, std::span<const UINT> instances,
+                      std::span<const uint8_t> expectedBC1) {
     constexpr UINT execute = 1028, close = 1033, reset = 1034, draw = 1041;
+    constexpr UINT contents = 3, srv = 1021, copyTexture = 1046;
+    UINT64 textureId = 0, srvId = 0;
     std::set<UINT64> unique;
     UINT64 pending = 0;
     size_t submitted = 0;
@@ -61,6 +64,27 @@ void checkSubmissions(std::span<const char> stream, std::span<const UINT> instan
         REQUIRE(length <= stream.size() - pos);
         auto payload = stream.subspan(pos, length);
         switch (control & 0xffff) {
+        case contents:
+            // ResourceId, type, subresource array, sparse flag, size, byte buffer.
+            if (!expectedBC1.empty() && readAt<UINT64>(payload, 25) == expectedBC1.size()) {
+                REQUIRE(!textureId && readAt<UINT64>(payload, 33) == expectedBC1.size());
+                textureId = readAt<UINT64>(payload, 0);
+                constexpr size_t mask = dcf::kRdcChunkAlignment - 1;
+                const auto start = ((pos + 41 + mask) & ~mask) - pos;
+                REQUIRE(start + expectedBC1.size() <= payload.size());
+                REQUIRE(std::memcmp(payload.data() + start, expectedBC1.data(), expectedBC1.size()) == 0);
+            }
+            break;
+        case srv:
+            if (!expectedBC1.empty()) {
+                REQUIRE(readAt<UINT>(payload, 24) == DXGI_FORMAT_BC1_UNORM);
+                REQUIRE(readAt<UINT>(payload, 40) == 5);
+                srvId = readAt<UINT64>(payload, 16);
+            }
+            break;
+        case copyTexture:
+            REQUIRE(expectedBC1.empty()); // The upload was submitted before capture.
+            break;
         case reset:
             REQUIRE(!recording && !pending);
             recording = true;
@@ -92,6 +116,7 @@ void checkSubmissions(std::span<const char> stream, std::span<const UINT> instan
         stream = stream.subspan(next);
     }
     REQUIRE(submitted == instances.size() && !recording && !pending);
+    if (!expectedBC1.empty()) REQUIRE(textureId && srvId == textureId);
 }
 
 struct TestHost {
@@ -134,7 +159,7 @@ struct TestHost {
     }
 
     void verifyFile(const dcf_drv::ActiveProcessEntry& entry, LONG count,
-                    std::initializer_list<UINT> instances) const {
+                    std::initializer_list<UINT> instances, std::span<const uint8_t> expectedBC1 = {}) const {
         REQUIRE(entry.captureState == dcf_drv::CAP_IDLE && entry.captureCount == count);
         const std::filesystem::path output(entry.lastCapturePath);
         REQUIRE(output.parent_path() == directory);
@@ -159,7 +184,7 @@ struct TestHost {
         REQUIRE(input.read(block.data(), compressed));
         REQUIRE(LZ4_decompress_safe(block.data(), raw.data(), compressed, static_cast<int>(bytes))
                 == static_cast<int>(bytes));
-        checkSubmissions(raw, {instances.begin(), instances.size()});
+        checkSubmissions(raw, {instances.begin(), instances.size()}, expectedBC1);
         std::printf("[OK] Synthetic DDI12 triangle RDC (%zu submits): %ls\n", instances.size(), output.c_str());
     }
 };
@@ -176,9 +201,9 @@ constexpr DXGI_FORMAT colorFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 constexpr auto& triangle = dcf_sample::tri;
 constexpr auto& source = dcf_sample::shaders;
 
-ComPtr<ID3DBlob> compile(const char* entry, const char* profile) {
+ComPtr<ID3DBlob> compile(const char* entry, const char* profile, const char* hlsl = source) {
     ComPtr<ID3DBlob> code;
-    REQUIRE(SUCCEEDED(D3DCompile(source, sizeof(source)-1, nullptr, nullptr, nullptr,
+    REQUIRE(SUCCEEDED(D3DCompile(hlsl, std::strlen(hlsl), nullptr, nullptr, nullptr,
                                 entry, profile, 0, 0, &code, nullptr)));
     return code;
 }
@@ -243,8 +268,12 @@ struct DrawFixture {
         dev.pfnOpenHeapAndResource = pass;
         dev.pfnCreateDescriptorHeap = pass;
         dev.pfnCreateRenderTargetView = pass;
-        dev.pfnGetCPUDescriptorHandleForHeapStart = [](D3D12DDI_HDEVICE, D3D12DDI_HDESCRIPTORHEAP) {
-            return D3D12DDI_CPU_DESCRIPTOR_HANDLE{0x1000};
+        dev.pfnCreateShaderResourceView = pass;
+        dev.pfnGetCPUDescriptorHandleForHeapStart = [](D3D12DDI_HDEVICE, D3D12DDI_HDESCRIPTORHEAP heap) {
+            return D3D12DDI_CPU_DESCRIPTOR_HANDLE{reinterpret_cast<SIZE_T>(heap.pDrvPrivate)};
+        };
+        dev.pfnGetGPUDescriptorHandleForHeapStart = [](D3D12DDI_HDEVICE, D3D12DDI_HDESCRIPTORHEAP) {
+            return D3D12DDI_GPU_DESCRIPTOR_HANDLE{0x4000};
         };
         dev.pfnGetDescriptorSizeInBytes = [](D3D12DDI_HDEVICE, D3D12DDI_DESCRIPTOR_HEAP_TYPE) {
             return UINT{32};
@@ -262,6 +291,9 @@ struct DrawFixture {
         cmd.pfnResetCommandList = pass;
         cmd.pfnResourceBarrier = pass;
         cmd.pfnResourceCopy = pass;
+        cmd.pfnCopyTextureRegion = pass;
+        cmd.pfnSetDescriptorHeaps = pass;
+        cmd.pfnSetGraphicsRootDescriptorTable = pass;
         cmd.pfnSetPipelineState = pass;
         cmd.pfnSetGraphicsRootSignature = pass;
         cmd.pfnClearRenderTargetView = pass;
@@ -294,9 +326,19 @@ struct DrawFixture {
         REQUIRE(SUCCEEDED(dev.pfnCreateCommandList(d, &listArgs, l, {})));
     }
 
-    void createPipeline() {
+    void createPipeline(bool textured = false) {
         D3D12DDI_ROOT_SIGNATURE_0100 signature{};
         signature.Flags = D3D12DDI_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
+        D3D12DDI_DESCRIPTOR_RANGE_0013 range{};
+        D3D12DDI_ROOT_PARAMETER_0013 parameter{};
+        if (textured) {
+            range.RangeType = D3D12DDI_DESCRIPTOR_RANGE_TYPE_SRV;
+            range.NumDescriptors = 1;
+            parameter.ParameterType = D3D12DDI_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            parameter.DescriptorTable = {1, &range};
+            signature.NumParameters = 1;
+            signature.pRootParameters = &parameter;
+        }
         D3D12DDIARG_CREATE_ROOT_SIGNATURE_0100 rootArgs{};
         rootArgs.Version = D3D12DDI_ROOT_SIGNATURE_VERSION_1_2;
         rootArgs.pRootSignature_1_2 = &signature;
@@ -317,7 +359,11 @@ struct DrawFixture {
         D3D12DDIARG_CREATE_SHADER_0026 shader{};
         shader.hRootSignature = root;
         auto vs = compile("TriangleVS", "vs_5_0");
-        auto ps = compile("TrianglePS", "ps_5_0");
+        auto ps = textured ? compile("main", "ps_5_0", R"(
+            Texture2D image : register(t0);
+            float4 main(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+                return image.Load(int3(0, 0, min(4, int(uv.x * 5))));
+            })") : compile("TrianglePS", "ps_5_0");
         shader.pShaderCode = static_cast<const UINT*>(vs->GetBufferPointer());
         dev.pfnCreateVertexShader(d, &shader, pso.hVertexShader);
         shader.pShaderCode = static_cast<const UINT*>(ps->GetBufferPointer());
@@ -399,7 +445,7 @@ struct DrawFixture {
         dev.pfnUnmapHeap(d, vbHeap);
     }
 
-    void record(UINT instances = 1) {
+    void record(UINT instances = 1, D3D12DDI_HDESCRIPTORHEAP srvHeap = {}) {
         D3D12DDIARG_RESETCOMMANDLIST_0040 reset{};
         cmd.pfnResetCommandList(l, &reset);
         D3D12DDIARG_RESOURCE_BARRIER_0022 barrier{};
@@ -410,6 +456,10 @@ struct DrawFixture {
         cmd.pfnClearRenderTargetView(l, target, dcf_sample::background, 0, nullptr);
         cmd.pfnSetGraphicsRootSignature(l, root);
         cmd.pfnSetPipelineState(l, pipeline);
+        if (srvHeap.pDrvPrivate) {
+            cmd.pfnSetDescriptorHeaps(l, 1, &srvHeap);
+            cmd.pfnSetGraphicsRootDescriptorTable(l, 0, dev.pfnGetGPUDescriptorHandleForHeapStart(d, srvHeap));
+        }
         D3D12DDI_VIEWPORT viewport{0, 0, 512, 512, 0, 1};
         RECT scissor{0, 0, 512, 512};
         cmd.pfnRsSetViewports(l, 1, &viewport);
@@ -432,6 +482,113 @@ struct DrawFixture {
         cmd.pfnPresent(l, q, &present, &output, nullptr, nullptr);
     }
 };
+
+void checkBC1Mips(TestHost& host) {
+    DrawFixture sample;
+    sample.setup();
+    sample.createPipeline(true);
+    sample.createResources();
+    // Simulate the observed physical DDI footprints of a 16x12 BC1 texture.
+    // Physical extents are already rounded to 4x4 texels. Logical sizes are
+    // 16x12, 8x6, 4x3, 2x1, 1x1. Each block contributes exactly eight bytes.
+    struct Mip { UINT width, height, srcOffset, dstOffset; };
+    constexpr Mip levels[] = {
+        {16,12,  512,   0}, {8,8, 2048,1024}, {4,4, 3072,1536},
+        { 4, 4, 3584,2048}, {4,4, 4096,2560}
+    };
+    constexpr UINT srcPitch = 512, dstPitch = 256;
+    std::array<uint8_t,4608> upload{};
+    std::array<uint8_t,3072> expected{};
+    auto& dev = sample.dev;
+    D3D12DDI_HRESOURCE buffer{&sample.ids[16]}, texture{&sample.ids[17]};
+    D3D12DDI_HHEAP staging{upload.data()};
+    D3D12DDIARG_CREATEHEAP_0001 heap{};
+    heap.CPUPageProperty = D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE;
+    heap.ByteSize = upload.size();
+    D3D12DDIARG_CREATERESOURCE_0109 desc{};
+    desc.ResourceType = D3D12DDI_RT_BUFFER;
+    desc.Width = upload.size();
+    desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
+    desc.SampleDesc.Count = 1;
+    desc.Layout = D3D12DDI_TL_ROW_MAJOR;
+    desc.InitialBarrierLayout = D3D12DDI_BARRIER_LAYOUT_GENERIC_READ;
+    REQUIRE(SUCCEEDED(dev.pfnCreateHeapAndResource(sample.d, &heap, staging, {}, &desc, nullptr, {}, buffer)));
+    void* mapped = nullptr;
+    REQUIRE(SUCCEEDED(dev.pfnMapHeap(sample.d, staging, &mapped)) && mapped == upload.data());
+    upload.fill(0xe7); // Padding must never leak into the repacked rows.
+    for (UINT mip = 0; mip < std::size(levels); ++mip) {
+        auto& m = levels[mip];
+        for (UINT y = 0; y < m.height / 4; ++y) {
+            for (UINT x = 0; x < m.width / 4 * 8; ++x) {
+                auto value = static_cast<uint8_t>(1 + mip * 37 + y * 32 + x);
+                upload[m.srcOffset + y * srcPitch + x] = value;
+                expected[m.dstOffset + y * dstPitch + x] = value;
+            }
+        }
+    }
+    dev.pfnUnmapHeap(sample.d, staging);
+    heap.CPUPageProperty = D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
+    heap.ByteSize = 65536;
+    desc = {};
+    desc.ResourceType = D3D12DDI_RT_TEXTURE2D;
+    desc.Format = DXGI_FORMAT_BC1_UNORM;
+    desc.Width = 16;
+    desc.Height = 12;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = static_cast<UINT16>(std::size(levels));
+    desc.SampleDesc.Count = 1;
+    desc.InitialBarrierLayout = D3D12DDI_BARRIER_LAYOUT_COPY_DEST;
+    REQUIRE(SUCCEEDED(dev.pfnCreateHeapAndResource(sample.d, &heap, {&sample.ids[18]}, {},
+                                                  &desc, nullptr, {}, texture)));
+    D3D12DDIARG_RESETCOMMANDLIST_0040 reset{};
+    sample.cmd.pfnResetCommandList(sample.l, &reset);
+    for (UINT mip = 0; mip < std::size(levels); ++mip) {
+        auto& m = levels[mip];
+        D3D12DDIARG_BUFFER_PLACEMENT src{}, dst{};
+        src.BaseAddress.UMD = {buffer, m.srcOffset};
+        dst.BaseAddress.UMD = {texture, mip};
+        D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT layout{
+            desc.Format, m.width, m.height, 1, srcPitch, srcPitch * (m.height / 4)};
+        sample.cmd.pfnCopyTextureRegion(sample.l, &dst, {D3D12DDI_RL_SELECT_SUBRESOURCE, nullptr},
+            0, 0, 0, &src, {D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED, &layout}, nullptr);
+    }
+    D3D12DDIARG_RESOURCE_BARRIER_0022 barrier{};
+    barrier.Type = D3D12DDI_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition = {texture, UINT_MAX, D3D12DDI_RESOURCE_STATE_COPY_DEST,
+                          D3D12DDI_RESOURCE_STATE_PIXEL_SHADER_RESOURCE};
+    sample.cmd.pfnResourceBarrier(sample.l, 1, &barrier);
+    sample.cmd.pfnCloseCommandList(sample.l);
+    sample.queue.pfnExecuteCommandLists(sample.q, 1, &sample.l);
+    sample.present();
+
+    D3D12DDI_HDESCRIPTORHEAP srvHeap{&sample.ids[19]};
+    D3D12DDIARG_CREATE_DESCRIPTOR_HEAP_0001 descriptors{};
+    descriptors.Type = D3D12DDI_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+    descriptors.NumDescriptors = 1;
+    descriptors.Flags = D3D12DDI_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    REQUIRE(SUCCEEDED(dev.pfnCreateDescriptorHeap(sample.d, &descriptors, srvHeap)));
+    REQUIRE(dev.pfnGetDescriptorSizeInBytes(sample.d, descriptors.Type) == 32);
+    D3D12DDIARG_CREATE_SHADER_RESOURCE_VIEW_0002 srv{};
+    srv.hDrvResource = texture;
+    srv.Format = desc.Format;
+    srv.ResourceDimension = D3D12DDI_RD_TEXTURE2D;
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.Tex2D.ArraySize = 1;
+    srv.Tex2D.MipLevels = desc.MipLevels;
+    dev.pfnCreateShaderResourceView(sample.d, &srv, dev.pfnGetCPUDescriptorHandleForHeapStart(sample.d, srvHeap));
+    auto& entry = host.ctl->procs[0];
+    const auto prior = entry.captureCount;
+    InterlockedExchange(&entry.triggerApi, 12);
+    InterlockedIncrement(&entry.triggerSeq);
+    sample.present();
+    REQUIRE(entry.captureState == dcf_drv::CAP_RECORDING);
+    sample.record(1, srvHeap);
+    sample.queue.pfnExecuteCommandLists(sample.q, 1, &sample.l);
+    sample.present();
+    host.verifyFile(entry, prior + 1, {1}, expected);
+    sample.adapter.pfnDestroyDevice(sample.d);
+    REQUIRE(SUCCEEDED(sample.adapter.pfnCloseAdapter(sample.a)));
+}
 
 void checkHybrid(TestHost& host) {
     // Use a separate device: a real Present disables inferred frame boundaries.
@@ -560,6 +717,7 @@ int main() {
         sample.adapter.pfnDestroyDevice(sample.d);
         REQUIRE(SUCCEEDED(sample.adapter.pfnCloseAdapter(sample.a)));
         checkHybrid(host);
+        checkBC1Mips(host);
         return 0;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "[FAIL] Synthetic DDI12 flow: %s\n", e.what());
