@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(DDI-CaptureFramework LANGUAGES CXX C)
+include(CTest)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -39,6 +40,8 @@ add_library(dcf_rdc_io_static STATIC
 )
 target_include_directories(dcf_rdc_io_static PRIVATE "${CMAKE_SOURCE_DIR}/third_party/lz4")
 target_link_libraries(dcf_rdc_io_static PUBLIC dcf_chunks_static)
+include(src/rdc/d3d12.cmake)
+add_subdirectory(tests/d3d12_samples)
 
 # --- Out-of-Process Controller, Hotkey Daemon & LZ4/RDC Ring Sink ---
 add_executable(dcf_ctl
