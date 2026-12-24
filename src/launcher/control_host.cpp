@@ -102,7 +102,11 @@ bool ControlHost::Start(const LauncherSettings& settings,
         return false;
     }
 
-    if (createErr != ERROR_ALREADY_EXISTS || !dcf_drv::IsSharedControlValid(ctl_)) {
+    if (createErr == ERROR_ALREADY_EXISTS && !dcf_drv::IsSharedControlValid(ctl_)) {
+        Stop();
+        return false;
+    }
+    if (createErr != ERROR_ALREADY_EXISTS) {
         ZeroMemory(ctl_, sizeof(*ctl_));
         ctl_->magic      = dcf_drv::kSharedMagic;
         ctl_->version    = dcf_drv::kSharedVersion;
@@ -146,6 +150,7 @@ void ControlHost::ApplySettings(const LauncherSettings& settings, const TargetPr
         wcsncpy_s(ctl_->captureDir, dcf_drv::kMaxPathLen, settings.captureDir.c_str(), _TRUNCATE);
     }
 
+    api_ = activePreset ? activePreset->api : 11;
     const int mode = activePreset ? activePreset->filterMode : dcf_drv::MODE_WHITELIST;
     InterlockedExchange(&ctl_->mode, mode);
 
@@ -174,10 +179,7 @@ bool ControlHost::PollHotkey() {
     const bool triggered = (isDown && !hotkeyWasDown_);
     hotkeyWasDown_ = isDown;
 
-    if (triggered) {
-        InterlockedIncrement(&ctl_->globalTriggerSeq);
-    }
-    return triggered;
+    return triggered && TriggerCaptureAll();
 }
 
 std::vector<ProcessSnapshot> ControlHost::PollProcesses() {
@@ -192,13 +194,15 @@ std::vector<ProcessSnapshot> ControlHost::PollProcesses() {
         if (InterlockedCompareExchange(&e.inUse, 0, 0) == 0) continue;
 
         const DWORD pid = static_cast<DWORD>(InterlockedCompareExchange(&e.pid, 0, 0));
-        if (pid == 0 || !IsPidAlive(pid)) {
+        if (pid == 0) continue; // Registered before the producer finishes filling the entry.
+        if (!IsPidAlive(pid)) {
             InterlockedExchange(&e.inUse, 0);
             continue;
         }
 
         ProcessSnapshot snap;
         snap.pid             = pid;
+        snap.api             = InterlockedCompareExchange(&e.api, 0, 0);
         snap.exeName         = e.exeName;
         snap.state           = static_cast<dcf_drv::CaptureState>(InterlockedCompareExchange(&e.captureState, 0, 0));
         snap.frameCount      = InterlockedCompareExchange64(&e.frameCount, 0, 0);
@@ -237,35 +241,42 @@ std::vector<ProcessSnapshot> ControlHost::PollProcesses() {
     return list;
 }
 
-bool ControlHost::TriggerCapturePid(DWORD pid) {
-    if (!ctl_ || pid == 0) return false;
-    for (uint32_t i = 0; i < dcf_drv::kMaxProcs; ++i) {
-        auto& e = ctl_->procs[i];
-        if (InterlockedCompareExchange(&e.inUse, 0, 0) != 0 &&
-            static_cast<DWORD>(InterlockedCompareExchange(&e.pid, 0, 0)) == pid) {
-            InterlockedIncrement(&e.triggerSeq);
-            return true;
-        }
+namespace {
+bool TriggerMatching(dcf_drv::DcfSharedControl* ctl, LONG api, DWORD pid) {
+    if (!ctl) return false;
+    bool triggered = false;
+    for (auto& e : ctl->procs) {
+        if (!e.inUse || (pid && static_cast<DWORD>(e.pid) != pid)) continue;
+        if (e.api != api) continue;
+        InterlockedExchange(&e.triggerApi, api);
+        InterlockedIncrement(&e.triggerSeq);
+        triggered = true;
     }
-    return false;
+    return triggered;
+}
+} // namespace
+
+bool ControlHost::TriggerCapturePid(DWORD pid) {
+    return pid && TriggerMatching(ctl_, api_, pid);
 }
 
 bool ControlHost::TriggerCaptureAll() {
-    if (!ctl_) return false;
-    InterlockedIncrement(&ctl_->globalTriggerSeq);
-    return true;
+    return TriggerMatching(ctl_, api_, 0);
 }
 
 ReadinessStatus ControlHost::EvaluateReadiness(const SystemHealthStatus& health,
                                                  bool ringRunning,
                                                  const std::vector<ProcessSnapshot>& procs,
-                                                 int hotkeyVk) {
+                                                 int hotkeyVk,
+                                                 LONG api) {
     ReadinessStatus rs;
-    rs.attachedCount = static_cast<int>(procs.size());
+    const std::wstring name = ApiName(api);
 
     bool hasCapturing = false;
     bool hasError     = false;
     for (const auto& p : procs) {
+        if (p.api != api) continue;
+        ++rs.attachedCount;
         if (p.frameCount > 0) ++rs.activeCount;
         if (p.state == dcf_drv::CAP_RECORDING || p.state == dcf_drv::CAP_FLUSHING ||
             p.state == dcf_drv::CAP_ARMED) {
@@ -285,15 +296,15 @@ ReadinessStatus ControlHost::EvaluateReadiness(const SystemHealthStatus& health,
     if (!ringRunning) {
         rs.level    = ReadinessLevel::NotReady;
         rs.headline = L"NOT READY - Out-of-Process Ring Sink Stopped";
-        rs.detail   = L"32 MiB shared-memory ring sink (Local\\DcfDataRing_v1) is inactive.";
+        rs.detail   = L"32 MiB shared-memory ring sink (Local\\DcfDataRing_v2) is inactive.";
         return rs;
     }
 
-    if (!health.slot2IsProxy) {
+    if (!health.IsProxy(api)) {
         rs.level    = ReadinessLevel::NotReady;
-        rs.headline = L"NOT READY - D3D11 UMD Proxy (Slot [2]) is OFF";
+        rs.headline = L"NOT READY - " + name + L" UMD proxy is off";
         rs.detail   = health.hasActiveIgpu
-                          ? L"Click 'Enable D3D11 Proxy' or 'Launch Target' to redirect Slot [2] to nvldumdx.dll."
+                          ? L"Click Enable Proxy or Launch Target to enable the selected API."
                           : L"No active non-NVIDIA iGPU detected! Single-GPU safety guard active.";
         return rs;
     }
@@ -301,7 +312,7 @@ ReadinessStatus ControlHost::EvaluateReadiness(const SystemHealthStatus& health,
     if (hasCapturing) {
         rs.level    = ReadinessLevel::Capturing;
         rs.headline = L"CAPTURING - Streaming Frame via 32 MiB Ring Offload";
-        rs.detail   = L"DDI11 capture & out-of-process LZ4 .rdc write in progress...";
+        rs.detail   = name + L" capture and out-of-process .rdc write in progress...";
         return rs;
     }
 
@@ -312,10 +323,10 @@ ReadinessStatus ControlHost::EvaluateReadiness(const SystemHealthStatus& health,
         return rs;
     }
 
-    if (rs.attachedCount > 0) {
+    if (rs.activeCount > 0) {
         rs.level = ReadinessLevel::Ready;
         std::wostringstream hl;
-        hl << L"READY TO CAPTURE (" << rs.attachedCount << L" DX11 process"
+        hl << L"READY TO CAPTURE (" << rs.attachedCount << L" " << name << L" process"
            << (rs.attachedCount > 1 ? L"es" : L"") << L" attached)";
         rs.headline = hl.str();
 
@@ -328,8 +339,8 @@ ReadinessStatus ControlHost::EvaluateReadiness(const SystemHealthStatus& health,
     }
 
     rs.level    = ReadinessLevel::Waiting;
-    rs.headline = L"WAITING - D3D11 Proxy Armed, No Target Attached Yet";
-    rs.detail   = L"Click 'Launch Target' or start a whitelisted DX11 app externally; hot-trigger via " +
+    rs.headline = L"WAITING - No " + name + L" frames yet";
+    rs.detail   = L"Launch a whitelisted " + name + L" app here or externally. Capture with " +
                   HotkeyVkToName(hotkeyVk) + L".";
     return rs;
 }

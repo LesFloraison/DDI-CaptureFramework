@@ -23,6 +23,7 @@ constexpr UINT WM_APP_CAPTURE_EVENT = WM_APP + 3;
 
 enum ControlId : int {
     IDC_BANNER = 100,
+    IDC_CMB_API,
     IDC_BTN_ENABLE_PROXY,
     IDC_BTN_DISABLE_PROXY,
     IDC_BTN_BOOT_ROLLBACK,
@@ -64,6 +65,7 @@ struct BgTaskArgs {
     std::wstring repoRoot;
     std::wstring param;
     std::wstring extraDir;
+    LONG api;
 };
 
 std::wstring ResolveRenderDocBinDir(const std::wstring& viewerExePath) {
@@ -451,7 +453,7 @@ void LauncherApp::RecreateFonts() {
 
     HWND normalCtls[] = {
         grpSafety_, lblHealthLine1_, lblHealthLine2_,
-        btnEnableProxy_, btnDisableProxy_, btnBootRollback_, btnRefreshHealth_,
+        cmbApi_, btnEnableProxy_, btnDisableProxy_, btnBootRollback_, btnRefreshHealth_,
         grpConfig_, lblPreset_, cmbPreset_, btnSavePreset_, btnSaveAsPreset_, btnDelPreset_,
         lblTargetExe_, edtTargetExe_, btnBrowseExe_, lblArgs_, edtArgs_,
         lblWorkDir_, edtWorkDir_, btnBrowseWorkDir_,
@@ -483,8 +485,12 @@ void LauncherApp::CreateControls() {
     grpSafety_        = mk(0, L"BUTTON", L"System Safety && Driver Status", BS_GROUPBOX, 0);
     lblHealthLine1_   = mk(0, L"STATIC", L"Probing GPU adapters and UMD registry...", SS_NOPREFIX, 0);
     lblHealthLine2_   = mk(0, L"STATIC", L"", SS_NOPREFIX, 0);
-    btnEnableProxy_   = mk(0, L"BUTTON", L"Enable D3D11 Proxy", WS_TABSTOP, IDC_BTN_ENABLE_PROXY);
-    btnDisableProxy_  = mk(0, L"BUTTON", L"Restore Factory UMD", WS_TABSTOP, IDC_BTN_DISABLE_PROXY);
+    cmbApi_           = mk(0, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, IDC_CMB_API);
+    for (const wchar_t* api : { L"D3D11", L"D3D12" }) {
+        SendMessageW(cmbApi_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(api));
+    }
+    btnEnableProxy_   = mk(0, L"BUTTON", L"Enable Proxy", WS_TABSTOP, IDC_BTN_ENABLE_PROXY);
+    btnDisableProxy_  = mk(0, L"BUTTON", L"Restore Selected API", WS_TABSTOP, IDC_BTN_DISABLE_PROXY);
     btnBootRollback_  = mk(0, L"BUTTON", L"Install Boot Rollback", WS_TABSTOP, IDC_BTN_BOOT_ROLLBACK);
     btnRefreshHealth_ = mk(0, L"BUTTON", L"Refresh Status", WS_TABSTOP, IDC_BTN_REFRESH_HEALTH);
 
@@ -541,7 +547,7 @@ void LauncherApp::CreateControls() {
     btnAuditMods_    = mk(0, L"BUTTON", L"Audit 0-Extra-DLL", WS_TABSTOP, IDC_BTN_AUDIT_MODS);
 
     // Attached processes ListView
-    grpProcs_ = mk(0, L"BUTTON", L"Attached D3D11 Processes (Live)", BS_GROUPBOX, 0);
+    grpProcs_ = mk(0, L"BUTTON", L"Attached Processes (Live)", BS_GROUPBOX, 0);
     lvProcs_  = mk(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
                    LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP, IDC_LV_PROCS);
     ListView_SetExtendedListViewStyle(lvProcs_, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_GRIDLINES);
@@ -560,7 +566,8 @@ void LauncherApp::CreateControls() {
     addCol(lvProcs_, 3, L"Frames", S(95));
     addCol(lvProcs_, 4, L"FPS", S(75));
     addCol(lvProcs_, 5, L"Caps", S(65));
-    addCol(lvProcs_, 6, L"Last Capture", S(520));
+    addCol(lvProcs_, 6, L"API", S(72));
+    addCol(lvProcs_, 7, L"Last Capture", S(448));
 
     // Bottom left: Capture History
     grpHistory_    = mk(0, L"BUTTON", L"Session Captures (.rdc)", BS_GROUPBOX, 0);
@@ -568,7 +575,7 @@ void LauncherApp::CreateControls() {
                         LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP, IDC_LV_HISTORY);
     ListView_SetExtendedListViewStyle(lvHistory_, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_GRIDLINES);
     addCol(lvHistory_, 0, L"Time", S(74));
-    addCol(lvHistory_, 1, L"Target", S(120));
+    addCol(lvHistory_, 1, L"Target / API", S(166));
     addCol(lvHistory_, 2, L"Frame", S(65));
     addCol(lvHistory_, 3, L"Raw", S(84));
     addCol(lvHistory_, 4, L"LZ4", S(84));
@@ -613,10 +620,16 @@ void LauncherApp::LayoutControls(int clientW, int clientH) {
 
         const int by = y + S(63);
         const int bw1 = S(150), bw2 = S(150), bw3 = S(160), bw4 = S(125);
-        MoveWindow(btnEnableProxy_,   gx,                          by, bw1, btnH, TRUE);
-        MoveWindow(btnDisableProxy_,  gx + bw1 + gap,              by, bw2, btnH, TRUE);
-        MoveWindow(btnBootRollback_,  gx + bw1 + bw2 + 2 * gap,    by, bw3, btnH, TRUE);
-        MoveWindow(btnRefreshHealth_, gx + bw1 + bw2 + bw3 + 3*gap,by, bw4, btnH, TRUE);
+        int bx = gx;
+        MoveWindow(cmbApi_, bx, by, S(100), S(100), TRUE);
+        bx += S(100) + gap;
+        MoveWindow(btnEnableProxy_, bx, by, bw1, btnH, TRUE);
+        bx += bw1 + gap;
+        MoveWindow(btnDisableProxy_, bx, by, bw2, btnH, TRUE);
+        bx += bw2 + gap;
+        MoveWindow(btnBootRollback_, bx, by, bw3, btnH, TRUE);
+        bx += bw3 + gap;
+        MoveWindow(btnRefreshHealth_, bx, by, bw4, btnH, TRUE);
     }
     y += safetyH + gap;
 
@@ -748,6 +761,7 @@ void LauncherApp::LoadUiFromSettings() {
     }
 
     const TargetPreset* p = GetActivePresetMutable();
+    SendMessageW(cmbApi_, CB_SETCURSEL, p && p->api == 12 ? 1 : 0, 0);
     SetWindowTextW(edtTargetExe_, p ? p->exePath.c_str() : L"");
     SetWindowTextW(edtArgs_,      p ? p->args.c_str() : L"");
     SetWindowTextW(edtWorkDir_,   p ? p->workDir.c_str() : L"");
@@ -773,6 +787,7 @@ void LauncherApp::SyncSettingsFromUi() {
     settings_.autoRestoreOnExit = (SendMessageW(chkAutoRestore_, BM_GETCHECK, 0, 0) == BST_CHECKED);
 
     if (TargetPreset* p = GetActivePresetMutable()) {
+        p->api                = SendMessageW(cmbApi_, CB_GETCURSEL, 0, 0) == 1 ? 12 : 11;
         p->exePath            = GetWindowTextStr(edtTargetExe_);
         p->args               = GetWindowTextStr(edtArgs_);
         p->workDir            = GetWindowTextStr(edtWorkDir_);
@@ -793,6 +808,11 @@ TargetPreset* LauncherApp::GetActivePresetMutable() {
     return settings_.presets.empty() ? nullptr : &settings_.presets.front();
 }
 
+LONG LauncherApp::SelectedApi() {
+    const auto* preset = GetActivePresetMutable();
+    return preset ? preset->api : 11;
+}
+
 void LauncherApp::RefreshHealth(bool queryBootTask) {
     health_ = QuerySystemHealth(repoRoot_, queryBootTask, &health_);
     UpdateHealthUi();
@@ -806,22 +826,20 @@ void LauncherApp::UpdateHealthUi() {
        << L"   |   Ring Sink: " << (host_.IsRingSinkRunning() ? L"Active (32 MiB)" : L"Stopped");
 
     std::wostringstream l2;
-    l2 << L"D3D11 UMD Slot[2]: " << (health_.slot2IsProxy ? L"PROXY ACTIVE (nvldumdx.dll)" : L"Factory DriverStore")
-       << L"   |   Backup: " << (health_.backupExists ? L"OK (orig_umd.json)" : L"Missing")
+    l2 << L"D3D11 [2]: " << (health_.slot2IsProxy ? L"ON" : L"OFF")
+       << L"   |   D3D12 [3]: " << (health_.slot3IsProxy ? L"ON" : L"OFF")
+       << L"   |   Backup: " << (!health_.backupExists ? L"Missing" : health_.driverVersionMatches ? L"OK" : L"Driver changed")
        << L"   |   Boot Rollback: " << health_.bootRollbackState;
 
     SetWindowTextW(lblHealthLine1_, l1.str().c_str());
     SetWindowTextW(lblHealthLine2_, l2.str().c_str());
 
-    if (!busyTask_) {
-        EnableWindow(btnEnableProxy_, !health_.slot2IsProxy && health_.proxyDllExists);
-        EnableWindow(btnDisableProxy_, health_.slot2IsProxy && health_.backupExists);
-    }
+    SetBusyState(busyTask_);
 }
 
 void LauncherApp::UpdateReadinessBanner() {
     ReadinessStatus next = ControlHost::EvaluateReadiness(
-        health_, host_.IsRingSinkRunning(), procs_, settings_.hotkeyVk);
+        health_, host_.IsRingSinkRunning(), procs_, settings_.hotkeyVk, SelectedApi());
     if (next.level != readiness_.level ||
         next.headline != readiness_.headline ||
         next.detail != readiness_.detail) {
@@ -911,7 +929,8 @@ void LauncherApp::RefreshProcessList() {
         SetListViewSubItemIfChanged(lvProcs_, i, 3, std::to_wstring(p.frameCount));
         SetListViewSubItemIfChanged(lvProcs_, i, 4, fpsBuf);
         SetListViewSubItemIfChanged(lvProcs_, i, 5, std::to_wstring(p.captureCount));
-        SetListViewSubItemIfChanged(lvProcs_, i, 6, p.lastCapturePath);
+        SetListViewSubItemIfChanged(lvProcs_, i, 6, ApiName(p.api));
+        SetListViewSubItemIfChanged(lvProcs_, i, 7, p.lastCapturePath);
 
         if (selectedPid != 0 && p.pid == selectedPid) {
             newSel = i;
@@ -961,6 +980,8 @@ void LauncherApp::OnPresetSelected() {
     settings_.activePresetName = settings_.presets[static_cast<size_t>(sel)].name;
     LoadUiFromSettings();
     host_.ApplySettings(settings_, GetActivePresetMutable());
+    UpdateHealthUi();
+    UpdateReadinessBanner();
     AppendLog(L"Switched preset to '" + settings_.activePresetName + L"'.");
 }
 
@@ -1021,7 +1042,7 @@ void LauncherApp::OnDeletePreset() {
 void LauncherApp::OnBrowseTargetExe() {
     std::wstring path;
     if (!BrowseOpenFile(hwnd_, L"Executable Files (*.exe)\0*.exe\0All Files (*.*)\0*.*\0",
-                        L"Select Target D3D11 Application", path)) {
+                        L"Select Target Application", path)) {
         return;
     }
     SetWindowTextW(edtTargetExe_, path.c_str());
@@ -1064,14 +1085,19 @@ void LauncherApp::OnBrowseViewerExe() {
 
 void LauncherApp::SetBusyState(bool busy) {
     busyTask_ = busy;
-    EnableWindow(btnEnableProxy_,  !busy && !health_.slot2IsProxy && health_.proxyDllExists);
-    EnableWindow(btnDisableProxy_, !busy && health_.slot2IsProxy && health_.backupExists);
+    const bool enabled = health_.IsProxy(SelectedApi());
+    EnableWindow(cmbApi_, !busy);
+    EnableWindow(cmbPreset_, !busy);
+    EnableWindow(btnDelPreset_, !busy);
+    EnableWindow(btnSaveAsPreset_, !busy);
+    EnableWindow(btnEnableProxy_,  !busy && !enabled && health_.proxyDllExists);
+    EnableWindow(btnDisableProxy_, !busy && enabled && health_.backupExists);
     EnableWindow(btnBootRollback_, !busy);
     EnableWindow(btnLaunch_,       !busy);
     EnableWindow(btnVerifyRdc_,    !busy);
 }
 
-bool LauncherApp::StartBgTask(BgTaskKind kind, const std::wstring& param) {
+bool LauncherApp::StartBgTask(BgTaskKind kind, const std::wstring& param, LONG verifyApi) {
     if (busyTask_) {
         AppendLog(L"Another background task is currently running...");
         return false;
@@ -1084,7 +1110,7 @@ bool LauncherApp::StartBgTask(BgTaskKind kind, const std::wstring& param) {
 
     const std::wstring viewerPath = GetWindowTextStr(edtViewer_);
     auto* args = new BgTaskArgs{ hwnd_, static_cast<int>(kind), repoRoot_, param,
-                                 ResolveRenderDocBinDir(viewerPath) };
+                                 ResolveRenderDocBinDir(viewerPath), verifyApi ? verifyApi : SelectedApi() };
     SetBusyState(true);
     hWorkerThread_ = CreateThread(nullptr, 0, BgWorkerProc, args, 0, nullptr);
     if (!hWorkerThread_) {
@@ -1108,14 +1134,16 @@ DWORD WINAPI LauncherApp::BgWorkerProc(LPVOID param) {
 
     int rc = 0;
     const BgTaskKind kind = static_cast<BgTaskKind>(args->kind);
+    const std::wstring apiArgs = std::wstring(L"-Api ") + ApiName(args->api);
+    const std::wstring proxyArgs = apiArgs + L" -ProxyDllPath \"" + BinaryDirectory() + L"\\nvldumdx.dll\"";
     if (kind == BgTaskKind::EnableProxy || kind == BgTaskKind::LaunchTargetAfterEnable) {
-        rc = RunPowerShellScript(args->repoRoot + L"\\scripts\\enable_proxy.ps1", L"", logFn);
+        rc = RunPowerShellScript(args->repoRoot + L"\\scripts\\enable_proxy.ps1", proxyArgs, logFn);
     } else if (kind == BgTaskKind::DisableProxy) {
-        rc = RunPowerShellScript(args->repoRoot + L"\\scripts\\disable_proxy.ps1", L"", logFn);
+        rc = RunPowerShellScript(args->repoRoot + L"\\scripts\\disable_proxy.ps1", apiArgs, logFn);
     } else if (kind == BgTaskKind::InstallBootRollback) {
         rc = RunPowerShellScript(args->repoRoot + L"\\scripts\\install_boot_rollback.ps1", L"", logFn);
     } else if (kind == BgTaskKind::VerifyRdc) {
-        std::wstring rdcVerify = args->repoRoot + L"\\build\\Release\\rdc_verify.exe";
+        std::wstring rdcVerify = BinaryDirectory() + L"\\rdc_verify.exe";
         if (GetFileAttributesW(rdcVerify.c_str()) == INVALID_FILE_ATTRIBUTES) {
             logFn(L"[WARN] rdc_verify.exe not found (optional target; configure CMake with -DRENDERDOC_REPLAY_DIR=<RenderDocDir> to build it).");
             rc = 2;
@@ -1124,7 +1152,8 @@ DWORD WINAPI LauncherApp::BgWorkerProc(LPVOID param) {
             size_t dot = pngOut.find_last_of(L'.');
             if (dot != std::wstring::npos) pngOut.replace(dot, std::wstring::npos, L".png");
             else pngOut += L".png";
-            std::wstring cmdArgs = L"\"" + args->param + L"\" --validate --save-png \"" + pngOut + L"\"";
+            std::wstring cmdArgs = L"\"" + args->param + L"\" --expect-api " +
+                                   ApiName(args->api) + L" --validate --save-png \"" + pngOut + L"\"";
             rc = RunProcessCaptureOutput(rdcVerify, cmdArgs, args->extraDir, logFn);
         }
     }
@@ -1148,12 +1177,13 @@ void LauncherApp::OnEnableProxy(bool launchAfter) {
         AppendLog(L"[BLOCKED] No active non-NVIDIA iGPU detected; refusing to enable unsigned UMD proxy.");
         return;
     }
-    AppendLog(L"Enabling D3D11 UMD Proxy (Slot [2] -> build\\Release\\nvldumdx.dll)...");
+    SyncSettingsFromUi();
+    AppendLog(std::wstring(L"Enabling ") + ApiName(SelectedApi()) + L" proxy " + health_.expectedProxyDllPath);
     StartBgTask(launchAfter ? BgTaskKind::LaunchTargetAfterEnable : BgTaskKind::EnableProxy);
 }
 
 void LauncherApp::OnDisableProxy() {
-    AppendLog(L"Restoring factory NVIDIA UserModeDriverName...");
+    AppendLog(std::wstring(L"Restoring factory driver for ") + ApiName(SelectedApi()));
     StartBgTask(BgTaskKind::DisableProxy);
 }
 
@@ -1209,8 +1239,8 @@ void LauncherApp::OnLaunchTarget() {
     SaveSettings(iniPath_, settings_);
     RefreshHealth(false);
 
-    if (!health_.slot2IsProxy) {
-        AppendLog(L"D3D11 proxy is currently OFF; enabling Slot [2] before launching target...");
+    if (!health_.IsProxy(SelectedApi())) {
+        AppendLog(std::wstring(L"Enabling proxy before launch for ") + ApiName(SelectedApi()));
         OnEnableProxy(true);
         return;
     }
@@ -1223,17 +1253,21 @@ void LauncherApp::OnCaptureNow() {
         DWORD pid = procs_[static_cast<size_t>(sel)].pid;
         if (host_.TriggerCapturePid(pid)) {
             AppendLog(L"Triggered capture for PID " + std::to_wstring(pid));
-            return;
+        } else {
+            AppendLog(L"[ERROR] Target exited or is presenting with another API. Check the API selector.");
         }
+        return;
     }
     if (host_.TriggerCaptureAll()) {
-        AppendLog(L"Triggered global capture across all attached DX11 processes.");
+        AppendLog(std::wstring(L"Triggered capture for all attached ") + ApiName(SelectedApi()) + L" processes.");
+    } else {
+        AppendLog(L"No attached process is presenting with the selected API.");
     }
 }
 
 void LauncherApp::OnAuditModules() {
     if (procs_.empty()) {
-        AppendLog(L"No attached DX11 process selected to audit.");
+        AppendLog(L"No attached process selected to audit.");
         return;
     }
     int sel = ListView_GetNextItem(lvProcs_, -1, LVNI_SELECTED);
@@ -1260,8 +1294,11 @@ void LauncherApp::OnVerifySelectedRdc() {
         return;
     }
     const std::wstring& path = history_[static_cast<size_t>(sel)].filePath;
+    if (health_.slot2IsProxy || health_.slot3IsProxy) {
+        AppendLog(L"[WARN] A driver proxy is enabled. Restore active proxies for a factory-driver replay test.");
+    }
     AppendLog(L"Running rdc_verify.exe --validate on " + path + L" ...");
-    StartBgTask(BgTaskKind::VerifyRdc, path);
+    StartBgTask(BgTaskKind::VerifyRdc, path, history_[static_cast<size_t>(sel)].api);
 }
 
 void LauncherApp::OnOpenInViewer() {
@@ -1298,12 +1335,14 @@ void LauncherApp::PerformExitSafetyCleanup(bool isWindowsShutdown) {
 
     if (settings_.autoRestoreOnExit) {
         SystemHealthStatus cur = QuerySystemHealth(repoRoot_, false, &health_);
-        if (cur.slot2IsProxy) {
+        if (cur.slot2IsProxy || cur.slot3IsProxy) {
             if (isWindowsShutdown) {
                 std::wstring msg;
                 EmergencyRestoreRegistryNative(repoRoot_, msg);
             } else {
-                int rc = RunPowerShellScript(repoRoot_ + L"\\scripts\\disable_proxy.ps1", L"", {});
+                const std::wstring restoreApi = cur.slot2IsProxy && cur.slot3IsProxy ? L"-Api All" :
+                                                cur.slot3IsProxy ? L"-Api D3D12" : L"-Api D3D11";
+                int rc = RunPowerShellScript(repoRoot_ + L"\\scripts\\disable_proxy.ps1", restoreApi, {});
                 if (rc != 0) {
                     std::wstring msg;
                     EmergencyRestoreRegistryNative(repoRoot_, msg);
@@ -1331,9 +1370,9 @@ LRESULT LauncherApp::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 }
             };
             if (!host_.Start(settings_, GetActivePresetMutable(), captureCb)) {
-                AppendLog(L"[ERROR] Failed to initialize Local\\DcfSharedCtl_v1 or 32 MiB Ring Sink!");
+                AppendLog(L"[ERROR] Failed to initialize Local\\DcfSharedCtl_v2 or 32 MiB Ring Sink!");
             } else {
-                AppendLog(L"Hosted control plane (Local\\DcfSharedCtl_v1) + 32 MiB Ring Sink (Local\\DcfDataRing_v1).");
+                AppendLog(L"Hosted control plane (Local\\DcfSharedCtl_v2) + 32 MiB Ring Sink (Local\\DcfDataRing_v2).");
             }
 
             RefreshHealth(true);
@@ -1381,7 +1420,7 @@ LRESULT LauncherApp::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_TIMER:
             if (wp == kTimerFastPollId) {
                 if (host_.PollHotkey()) {
-                    AppendLog(L"[Hotkey] Global capture triggered (" + HotkeyVkToName(settings_.hotkeyVk) + L").");
+                    AppendLog(std::wstring(L"[Hotkey] ") + ApiName(SelectedApi()) + L" capture triggered (" + HotkeyVkToName(settings_.hotkeyVk) + L").");
                 }
                 RefreshProcessList();
             } else if (wp == kTimerHealthPollId) {
@@ -1406,18 +1445,22 @@ LRESULT LauncherApp::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
 
             SetBusyState(false);
             RefreshHealth(kind == BgTaskKind::InstallBootRollback);
+            if (closeWhenReady_) {
+                PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+                return 0;
+            }
 
             if (kind == BgTaskKind::EnableProxy) {
-                AppendLog(rc == 0 ? L"D3D11 UMD Proxy enabled cleanly." : L"[ERROR] enable_proxy.ps1 failed.");
+                AppendLog(rc == 0 ? L"Selected UMD proxy enabled." : L"[ERROR] enable_proxy.ps1 failed.");
             } else if (kind == BgTaskKind::DisableProxy) {
-                AppendLog(rc == 0 ? L"Factory NVIDIA UMD restored cleanly." : L"[ERROR] disable_proxy.ps1 failed.");
+                AppendLog(rc == 0 ? L"Selected API restored to the factory driver." : L"[ERROR] disable_proxy.ps1 failed.");
             } else if (kind == BgTaskKind::InstallBootRollback) {
                 AppendLog(rc == 0 ? L"Boot rollback scheduled task installed." : L"[ERROR] install_boot_rollback.ps1 failed.");
             } else if (kind == BgTaskKind::LaunchTargetAfterEnable) {
-                if (rc == 0 && health_.slot2IsProxy) {
+                if (rc == 0 && health_.IsProxy(SelectedApi())) {
                     LaunchTargetProcessNow();
                 } else {
-                    AppendLog(L"[ERROR] Aborted target launch because enabling Slot [2] proxy failed.");
+                    AppendLog(L"[ERROR] Could not enable the selected proxy. Target launch aborted.");
                 }
             } else if (kind == BgTaskKind::VerifyRdc) {
                 AppendLog(rc == 0 ? L"[OK] RenderDoc rdc_verify --validate PASSED!"
@@ -1440,7 +1483,8 @@ LRESULT LauncherApp::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
 
                 CaptureHistoryRow row;
                 row.timeStr     = tbuf;
-                row.exeName     = ev->exeName;
+                row.api         = static_cast<LONG>(ev->api);
+                row.exeName     = ev->exeName + L" / " + ApiName(row.api);
                 row.frameNumber = ev->frameNumber;
                 row.rawBytes    = ev->rawBytes;
                 row.lz4Bytes    = ev->lz4Bytes;
@@ -1479,9 +1523,10 @@ LRESULT LauncherApp::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 OnPresetSelected();
                 return 0;
             }
-            if ((id == IDC_CMB_MODE || id == IDC_CMB_HOTKEY || id == IDC_CMB_LOGLEVEL) &&
+            if ((id == IDC_CMB_API || id == IDC_CMB_MODE || id == IDC_CMB_HOTKEY || id == IDC_CMB_LOGLEVEL) &&
                 code == CBN_SELCHANGE) {
                 SyncSettingsFromUi();
+                UpdateHealthUi();
                 UpdateReadinessBanner();
                 return 0;
             }
@@ -1526,6 +1571,12 @@ LRESULT LauncherApp::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
 
         case WM_CLOSE: {
+            // Do not race exit cleanup against an in-flight driver switch.
+            if (busyTask_) {
+                closeWhenReady_ = true;
+                AppendLog(L"Waiting for the current operation before restoring settings...");
+                return 0;
+            }
             SetCursor(LoadCursorW(nullptr, IDC_WAIT));
             PerformExitSafetyCleanup(false);
             DestroyWindow(hwnd_);

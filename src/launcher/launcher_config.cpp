@@ -52,6 +52,14 @@ std::wstring SanitizePresetName(const std::wstring& name) {
 
 } // namespace
 
+std::wstring BinaryDirectory() {
+    wchar_t path[MAX_PATH] = {};
+    const DWORD size = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    if (!size || size >= MAX_PATH) return {};
+    const std::wstring full(path, size);
+    return full.substr(0, full.find_last_of(L"\\/"));
+}
+
 std::wstring ExtractExeBasenameLower(const std::wstring& path) {
     if (path.empty()) return {};
     size_t pos = path.find_last_of(L"\\/");
@@ -83,29 +91,19 @@ void SeedDefaultPresets(const std::wstring& repoRoot, LauncherSettings& settings
     }
 
     if (!repoRoot.empty()) {
-        const std::wstring relDir = repoRoot + L"\\build\\Release";
-        const std::wstring advExe = relDir + L"\\sample_advanced.exe";
-        if (FileExists(advExe)) {
+        const std::wstring relDir = BinaryDirectory();
+        for (const wchar_t* name : { L"sample_advanced", L"sample_triangle", L"sample_hot_trigger",
+                                     L"sample_d3d12_triangle", L"sample_d3d12_advanced",
+                                     L"sample_d3d12_hot_trigger", L"sample_d3d12_queues" }) {
+            const std::wstring path = relDir + L"\\" + name + L".exe";
+            if (!FileExists(path)) continue;
             TargetPreset p;
-            p.name               = L"sample_advanced";
-            p.exePath            = advExe;
-            p.args               = L"--frames 0";
-            p.workDir            = relDir;
-            p.filterMode         = dcf_drv::MODE_WHITELIST;
-            p.whitelistCsv       = L"sample_advanced.exe";
-            p.forceNvidiaGpuPref = true;
-            settings.presets.push_back(std::move(p));
-        }
-
-        const std::wstring triExe = relDir + L"\\sample_triangle.exe";
-        if (FileExists(triExe)) {
-            TargetPreset p;
-            p.name               = L"sample_triangle";
-            p.exePath            = triExe;
-            p.workDir            = relDir;
-            p.filterMode         = dcf_drv::MODE_WHITELIST;
-            p.whitelistCsv       = L"sample_triangle.exe";
-            p.forceNvidiaGpuPref = true;
+            p.name         = name;
+            p.api          = wcsstr(name, L"_d3d12_") ? 12 : 11;
+            p.exePath      = path;
+            p.args         = L"--frames 0";
+            p.workDir      = relDir;
+            p.whitelistCsv = ExtractExeBasenameLower(path);
             settings.presets.push_back(std::move(p));
         }
     }
@@ -204,7 +202,9 @@ bool LoadSettings(const std::wstring& iniPath, const std::wstring& repoRoot, Lau
                 out.activePresetName = wval;
             }
         } else if (currentPreset != nullptr) {
-            if (key == "exePath") {
+            if (key == "api") {
+                currentPreset->api = val == "12" ? 12 : 11;
+            } else if (key == "exePath") {
                 currentPreset->exePath = wval;
             } else if (key == "args") {
                 currentPreset->args = wval;
@@ -241,6 +241,7 @@ bool SaveSettings(const std::wstring& iniPath, const LauncherSettings& settings)
     for (const auto& p : settings.presets) {
         if (p.name.empty()) continue;
         oss << "[preset:" << WideToUtf8(SanitizePresetName(p.name)) << "]\r\n";
+        oss << "api=" << p.api << "\r\n";
         oss << "exePath=" << WideToUtf8(p.exePath) << "\r\n";
         oss << "args=" << WideToUtf8(p.args) << "\r\n";
         oss << "workDir=" << WideToUtf8(p.workDir) << "\r\n";

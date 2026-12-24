@@ -8,7 +8,12 @@
 
 namespace dcf_launcher {
 
+inline const wchar_t* ApiName(LONG api) {
+    return api == 12 ? L"D3D12" : api == 11 ? L"D3D11" : L"Unknown";
+}
+
 struct TargetPreset {
+    LONG         api                = 11;
     std::wstring name;
     std::wstring exePath;
     std::wstring args;
@@ -28,6 +33,7 @@ struct LauncherSettings {
     std::vector<TargetPreset> presets;
 };
 
+std::wstring BinaryDirectory();
 std::wstring ExtractExeBasenameLower(const std::wstring& path);
 std::wstring HotkeyVkToName(int vk);
 

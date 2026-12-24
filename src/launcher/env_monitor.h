@@ -23,6 +23,13 @@ struct SystemHealthStatus {
     std::wstring expectedProxyDllPath;
     bool         slot2IsProxy         = false;
     std::wstring currentSlot2Path;
+    bool         slot3IsProxy         = false;
+    std::wstring currentSlot3Path;
+    bool         driverVersionMatches = false;
+    std::wstring backupDriverVersion;
+    std::vector<std::wstring> currentSlots;
+
+    bool IsProxy(LONG api) const { return api == 12 ? slot3IsProxy : slot2IsProxy; }
 
     bool         bootRollbackReady    = false;
     std::wstring bootRollbackState;

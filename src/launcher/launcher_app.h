@@ -31,6 +31,7 @@ private:
     struct CaptureHistoryRow {
         std::wstring timeStr;
         std::wstring exeName;
+        LONG         api         = 11;
         uint32_t     frameNumber = 0;
         uint64_t     rawBytes    = 0;
         uint64_t     lz4Bytes    = 0;
@@ -49,6 +50,7 @@ private:
     void LoadUiFromSettings();
     void SyncSettingsFromUi();
     TargetPreset* GetActivePresetMutable();
+    LONG SelectedApi();
 
     void RefreshHealth(bool queryBootTask);
     void UpdateHealthUi();
@@ -80,7 +82,7 @@ private:
     void OnOpenInViewer();
 
     void LaunchTargetProcessNow();
-    bool StartBgTask(BgTaskKind kind, const std::wstring& param = L"");
+    bool StartBgTask(BgTaskKind kind, const std::wstring& param = L"", LONG verifyApi = 0);
     void SetBusyState(bool busy);
     void PerformExitSafetyCleanup(bool isWindowsShutdown);
 
@@ -107,12 +109,14 @@ private:
     bool              busyTask_        = false;
     HANDLE            hWorkerThread_   = nullptr;
     bool              cleanupDone_     = false;
+    bool              closeWhenReady_  = false;
 
     // Controls
     HWND ctlBanner_         = nullptr;
     HWND grpSafety_         = nullptr;
     HWND lblHealthLine1_    = nullptr;
     HWND lblHealthLine2_    = nullptr;
+    HWND cmbApi_             = nullptr;
     HWND btnEnableProxy_    = nullptr;
     HWND btnDisableProxy_   = nullptr;
     HWND btnBootRollback_   = nullptr;

@@ -1,4 +1,5 @@
 #include "launcher/env_monitor.h"
+#include "launcher/launcher_config.h"
 
 #include <dxgi.h>
 #include <psapi.h>
@@ -187,7 +188,7 @@ void QueryDxgiAdapters(SystemHealthStatus& st) {
     factory->Release();
 }
 
-void QueryNvidiaRegistrySlot2(SystemHealthStatus& st) {
+void QueryNvidiaRegistrySlots(SystemHealthStatus& st) {
     HKEY hClass = nullptr;
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, kDisplayClassRegKey, 0, KEY_READ, &hClass) != ERROR_SUCCESS) {
         return;
@@ -199,7 +200,7 @@ void QueryNvidiaRegistrySlot2(SystemHealthStatus& st) {
         if (RegEnumKeyExW(hClass, idx, subName, &subLen, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) {
             break;
         }
-        if (subLen != 4) continue;
+        if (subLen != 4 || (!st.regSubKey.empty() && st.regSubKey != subName)) continue;
 
         HKEY hSub = nullptr;
         if (RegOpenKeyExW(hClass, subName, 0, KEY_READ, &hSub) != ERROR_SUCCESS) continue;
@@ -223,6 +224,18 @@ void QueryNvidiaRegistrySlot2(SystemHealthStatus& st) {
                 while (p < end && *p != L'\0') {
                     slots.emplace_back(p);
                     p += wcslen(p) + 1;
+                }
+                st.currentSlots = slots;
+                wchar_t version[128] = {};
+                DWORD versionBytes = sizeof(version);
+                st.driverVersionMatches = !st.backupDriverVersion.empty() &&
+                    RegQueryValueExW(hSub, L"DriverVersion", nullptr, &type,
+                        reinterpret_cast<LPBYTE>(version), &versionBytes) == ERROR_SUCCESS &&
+                    type == REG_SZ && st.backupDriverVersion == version;
+                if (slots.size() >= 4) {
+                    st.currentSlot3Path = slots[3];
+                    st.slot3IsProxy = !st.expectedProxyDllPath.empty() &&
+                        _wcsicmp(slots[3].c_str(), st.expectedProxyDllPath.c_str()) == 0;
                 }
                 if (slots.size() >= 3) {
                     st.currentSlot2Path = slots[2];
@@ -445,7 +458,7 @@ SystemHealthStatus QuerySystemHealth(const std::wstring& repoRoot,
                                      const SystemHealthStatus* prevCached) {
     SystemHealthStatus st;
     if (!repoRoot.empty()) {
-        st.expectedProxyDllPath = repoRoot + L"\\build\\Release\\nvldumdx.dll";
+        st.expectedProxyDllPath = BinaryDirectory() + L"\\nvldumdx.dll";
         st.proxyDllExists       = FileExists(st.expectedProxyDllPath);
 
         std::string json;
@@ -454,11 +467,12 @@ SystemHealthStatus QuerySystemHealth(const std::wstring& repoRoot,
                               st.factorySlots.size() >= 4;
             ExtractJsonStringField(json, "OriginalNvldumdPath", st.factoryNvldumdPath);
             ExtractJsonStringField(json, "SubKey", st.regSubKey);
+            ExtractJsonStringField(json, "DriverVersion", st.backupDriverVersion);
         }
     }
 
     QueryDxgiAdapters(st);
-    QueryNvidiaRegistrySlot2(st);
+    QueryNvidiaRegistrySlots(st);
 
     if (queryBootTask) {
         QueryBootRollbackTask(st);
@@ -496,6 +510,11 @@ ModuleAuditResult AuditProcessModules(DWORD pid,
     }
 
     const size_t count = needed / sizeof(HMODULE);
+    if (count > mods.size()) {
+        CloseHandle(hProc);
+        res.summary = L"Process modules changed during the audit. Retry after startup.";
+        return res;
+    }
     res.totalModules   = static_cast<int>(count);
 
     for (size_t i = 0; i < count; ++i) {
@@ -511,7 +530,7 @@ ModuleAuditResult AuditProcessModules(DWORD pid,
             res.nvwgf2umxPaths.push_back(pathStr);
         }
 
-        if (!repoRoot.empty() && StartsWithIgnoreCase(pathStr, repoRoot)) {
+        if (!repoRoot.empty() && StartsWithIgnoreCase(pathStr, repoRoot + L"\\")) {
             if (!EndsWithIgnoreCase(pathStr, L".exe") &&
                 _wcsicmp(pathStr.c_str(), expectedNvldumdPath.c_str()) != 0) {
                 res.extraRepoDlls.push_back(pathStr);
@@ -568,6 +587,35 @@ bool EmergencyRestoreRegistryNative(const std::wstring& repoRoot, std::wstring& 
         return false;
     }
 
+    if (!st.driverVersionMatches || st.currentSlots.size() != st.factorySlots.size()) {
+        outMsg = L"Driver version or registry layout changed. Restore aborted.";
+        return false;
+    }
+    if (!st.slot2IsProxy && !st.slot3IsProxy) {
+        outMsg = L"No slot points to this proxy.";
+        return true;
+    }
+    wchar_t systemDir[MAX_PATH] = {};
+    const UINT dirSize = GetSystemDirectoryW(systemDir, MAX_PATH);
+    if (!dirSize || dirSize >= MAX_PATH) {
+        outMsg = L"Could not resolve the system DriverStore path.";
+        return false;
+    }
+    const std::wstring store = std::wstring(systemDir) + L"\\DriverStore\\FileRepository\\";
+    // Emergency cleanup only restores slots redirected to this build.
+    for (size_t i = 0; i < st.currentSlots.size(); ++i) {
+        if ((i == 2 && st.slot2IsProxy) || (i == 3 && st.slot3IsProxy)) {
+            if (!StartsWithIgnoreCase(st.factorySlots[i], store) ||
+                !EndsWithIgnoreCase(st.factorySlots[i], L"\\nvldumdx.dll") ||
+                st.factorySlots[i].find(L"..") != std::wstring::npos ||
+                !FileExists(st.factorySlots[i])) {
+                outMsg = L"Invalid factory UMD path.";
+                return false;
+            }
+            st.currentSlots[i] = st.factorySlots[i];
+        }
+    }
+
     const std::wstring keyPath = std::wstring(kDisplayClassRegKey) + L"\\" + st.regSubKey;
     HKEY hKey = nullptr;
     LONG err = RegOpenKeyExW(HKEY_LOCAL_MACHINE, keyPath.c_str(), 0, KEY_SET_VALUE, &hKey);
@@ -577,7 +625,7 @@ bool EmergencyRestoreRegistryNative(const std::wstring& repoRoot, std::wstring& 
     }
 
     std::vector<wchar_t> multiSz;
-    for (const auto& s : st.factorySlots) {
+    for (const auto& s : st.currentSlots) {
         multiSz.insert(multiSz.end(), s.begin(), s.end());
         multiSz.push_back(L'\0');
     }
@@ -592,6 +640,13 @@ bool EmergencyRestoreRegistryNative(const std::wstring& repoRoot, std::wstring& 
         return false;
     }
 
+    SystemHealthStatus verified;
+    verified.regSubKey = st.regSubKey;
+    QueryNvidiaRegistrySlots(verified);
+    if (verified.currentSlots != st.currentSlots) {
+        outMsg = L"Native registry restore readback mismatch.";
+        return false;
+    }
     outMsg = L"Emergency native registry restore succeeded on [" + st.regSubKey + L"].";
     return true;
 }

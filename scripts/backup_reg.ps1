@@ -3,6 +3,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot 'driver_slots.ps1')
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $BackupDir = Join-Path $RepoRoot "backups"
@@ -52,9 +53,12 @@ if ((Test-Path $JsonPath) -and (-not $Force)) {
     exit 0
 }
 
-# Safety check: never back up a proxy-modified value as the "original" backup
-if ($nvAdapter.UserModeDriverName -match "nvldumdx_proxy\.dll") {
-    throw "Current UserModeDriverName already references nvldumdx_proxy.dll! Refusing to save modified state as factory backup."
+# Reject the current single-DLL proxy as well as legacy proxy filenames.
+Assert-DcfFactoryPaths $nvAdapter.UserModeDriverName
+foreach ($slot in 2, 3) {
+    if (!(Test-Path -LiteralPath $nvAdapter.UserModeDriverName[$slot] -PathType Leaf)) {
+        throw "Factory NVIDIA driver file missing at slot [$slot]."
+    }
 }
 
 $backupObj = [ordered]@{
@@ -68,8 +72,9 @@ $backupObj = [ordered]@{
     UserModeDriverName = $nvAdapter.UserModeDriverName
 }
 
-$backupObj | ConvertTo-Json -Depth 4 | Set-Content -Path $JsonPath -Encoding UTF8
 & reg.exe export $nvAdapter.RegKey $RegPathFile /y | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Failed to export the NVIDIA registry backup." }
+$backupObj | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $JsonPath -Encoding UTF8
 
 Write-Host "Saved factory backup:"
 Write-Host "  JSON: $JsonPath"

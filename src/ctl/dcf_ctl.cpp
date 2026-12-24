@@ -4,6 +4,8 @@
 #include <cwchar>
 #include <cwctype>
 #include <string>
+#include <cstdlib>
+#include <cerrno>
 #include <vector>
 #include "common/ipc_protocol.h"
 #include "common/paths.h"
@@ -82,7 +84,11 @@ struct SharedHandle {
             MapViewOfFile(hMap, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(dcf_drv::DcfSharedControl)));
         if (!ctl) return false;
 
-        if (createErr != ERROR_ALREADY_EXISTS || !dcf_drv::IsSharedControlValid(ctl)) {
+        if (createErr == ERROR_ALREADY_EXISTS && !dcf_drv::IsSharedControlValid(ctl)) {
+            SetLastError(ERROR_REVISION_MISMATCH);
+            return false;
+        }
+        if (createErr != ERROR_ALREADY_EXISTS) {
             ZeroMemory(ctl, sizeof(*ctl));
             ctl->magic      = dcf_drv::kSharedMagic;
             ctl->version    = dcf_drv::kSharedVersion;
@@ -130,13 +136,40 @@ void PrintStatus(const dcf_drv::DcfSharedControl* ctl) {
     }
 }
 
-void PrintProcesses(dcf_drv::DcfSharedControl* ctl) {
-    printf("%-8s %-28s %-10s %-10s %-8s %s\n",
-           "PID", "EXE", "STATE", "FRAMES", "CAPS", "LAST_CAPTURE");
+LONG ParseApi(const wchar_t* arg) {
+    if (_wcsicmp(arg, L"D3D11") == 0 || wcscmp(arg, L"11") == 0) return 11;
+    if (_wcsicmp(arg, L"D3D12") == 0 || wcscmp(arg, L"12") == 0) return 12;
+    return -1;
+}
+
+const char* ApiName(LONG api) {
+    // The process registers before its first Present identifies the backend.
+    return api == 12 ? "D3D12" : api == 11 ? "D3D11" : "Unknown";
+}
+
+// ASCII JSON output also works with Windows PowerShell's OEM codepage.
+template <size_t N>
+void PrintJsonString(const wchar_t (&value)[N]) {
+    putchar('"');
+    for (size_t i = 0; i < N && value[i]; ++i) {
+        const wchar_t c = value[i];
+        if (c < 32 || c > 126 || c == L'"' || c == L'\\') {
+            printf("\\u%04x", static_cast<unsigned>(c));
+        } else {
+            putchar(static_cast<int>(c));
+        }
+    }
+    putchar('"');
+}
+
+void PrintProcesses(dcf_drv::DcfSharedControl* ctl, bool json) {
+    if (json) putchar('[');
+    else printf("%-8s %-28s %-10s %-10s %-8s %-7s %s\n",
+                "PID", "EXE", "STATE", "FRAMES", "CAPS", "API", "LAST_CAPTURE");
     int live = 0;
     for (uint32_t i = 0; i < dcf_drv::kMaxProcs; ++i) {
         auto& p = ctl->procs[i];
-        if (!p.inUse) continue;
+        if (!p.inUse || !p.pid) continue;
         // Clean up stale entries whose process already exited
         HANDLE hProc = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(p.pid));
         if (hProc) {
@@ -147,28 +180,86 @@ void PrintProcesses(dcf_drv::DcfSharedControl* ctl) {
                 continue;
             }
         }
-        printf("%-8ld %-28ls %-10s %-10lld %-8ld %ls\n",
-               p.pid, p.exeName, StateToString(p.captureState),
-               static_cast<long long>(p.frameCount), p.captureCount, p.lastCapturePath);
+        const char* api = ApiName(p.api);
+        const LONG count = p.captureCount;
+        const auto frames = static_cast<long long>(p.frameCount);
+        const char* state = StateToString(p.captureState);
+        if (json) {
+            if (live) putchar(',');
+            printf("{\"pid\":%ld,\"api\":\"%s\",\"state\":\"%s\","
+                   "\"frames\":%lld,\"captures\":%ld,\"exe\":", p.pid, api, state, frames, count);
+            PrintJsonString(p.exeName);
+            printf(",\"lastCapture\":");
+            PrintJsonString(p.lastCapturePath);
+            putchar('}');
+        } else {
+            printf("%-8ld %-28ls %-10s %-10lld %-8ld %-7s %ls\n",
+                   p.pid, p.exeName, state, frames, count, api, p.lastCapturePath);
+        }
         ++live;
     }
-    if (live == 0) {
-        printf("(no attached DX11 processes)\n");
+    if (json) puts("]");
+    else if (live == 0) puts("(no attached processes)");
+}
+
+int Trigger(dcf_drv::DcfSharedControl* ctl, LONG api, DWORD pid, const wchar_t* exe) {
+    if (!api && !pid && !exe) {
+        printf("Triggered global capture seq=%ld\n", InterlockedIncrement(&ctl->globalTriggerSeq));
+        return 0;
     }
+    int matched = 0;
+    for (auto& p : ctl->procs) {
+        if (!p.inUse || (pid && static_cast<DWORD>(p.pid) != pid) ||
+            (api && p.api != api) ||
+            (exe && !dcf_drv::EqualsIgnoreCase(p.exeName, exe))) continue;
+        InterlockedExchange(&p.triggerApi, api);
+        const LONG seq = InterlockedIncrement(&p.triggerSeq);
+        printf("Triggered capture for PID %ld (%ls, %s), seq=%ld\n",
+               p.pid, p.exeName, ApiName(p.api), seq);
+        ++matched;
+    }
+    if (!matched) fprintf(stderr, "No attached process matched the target and API.\n");
+    return matched ? 0 : 1;
+}
+
+int Capture(dcf_drv::DcfSharedControl* ctl, int argc, wchar_t** argv) {
+    LONG api = 0;
+    DWORD pid = 0;
+    const wchar_t* exe = nullptr;
+    bool hasTarget = false;
+    for (int i = 2; i < argc; ++i) {
+        if (!api && !wcscmp(argv[i], L"--api") && i + 1 < argc) {
+            api = ParseApi(argv[++i]);
+            if (api < 0) return 2;
+        } else if (!hasTarget && !wcscmp(argv[i], L"--pid") && i + 1 < argc) {
+            wchar_t* end = nullptr;
+            errno = 0;
+            const wchar_t* val = argv[++i];
+            pid = wcstoul(val, &end, 10);
+            if (!iswdigit(*val) || !pid || *end || errno == ERANGE) return 2;
+            hasTarget = true;
+        } else if (!hasTarget && !wcscmp(argv[i], L"--exe") && i + 1 < argc) {
+            exe = argv[++i];
+            hasTarget = true;
+        } else if (!hasTarget && !wcscmp(argv[i], L"--all")) {
+            hasTarget = true;
+        } else return 2;
+    }
+    return Trigger(ctl, api, pid, exe);
 }
 
 void PrintUsage() {
     printf(
-        "dcf_ctl - DDI-CaptureFramework D3D11 Driver Proxy Control Plane\n"
+        "dcf_ctl - DDI-CaptureFramework D3D11/D3D12 Driver Proxy Control Plane\n"
         "Usage:\n"
-        "  dcf_ctl daemon [--mode disabled|whitelist|wildcard] [--allow a.exe,b.exe] [--out <dir>] [--log 0..3]\n"
+        "  dcf_ctl daemon [--mode disabled|whitelist|wildcard] [--allow a.exe,b.exe] [--out <dir>] [--log 0..3] [--api D3D11|D3D12]\n"
         "  dcf_ctl status\n"
         "  dcf_ctl mode <disabled|whitelist|wildcard>\n"
         "  dcf_ctl allow <exe1> [exe2 ...]\n"
         "  dcf_ctl clear\n"
         "  dcf_ctl out <dir>\n"
-        "  dcf_ctl list\n"
-        "  dcf_ctl capture [--pid <pid> | --exe <name> | --all]\n");
+        "  dcf_ctl list [--json]\n"
+        "  dcf_ctl capture [--pid <pid> | --exe <name> | --all] [--api D3D11|D3D12]\n");
 }
 
 } // namespace
@@ -183,13 +274,19 @@ int wmain(int argc, wchar_t** argv) {
 
     if (wcscmp(cmd, L"daemon") == 0) {
         SharedHandle sh;
+        LONG hotkeyApi = 0;
         if (!sh.CreateOrOpen()) {
             fprintf(stderr, "Failed to create shared memory control block (err=%lu)\n", GetLastError());
             return 1;
         }
 
         for (int i = 2; i < argc; ++i) {
-            if (wcscmp(argv[i], L"--mode") == 0 && i + 1 < argc) {
+            if (!wcscmp(argv[i], L"--api")) {
+                if (++i >= argc || (hotkeyApi = ParseApi(argv[i])) < 0) {
+                    PrintUsage();
+                    return 1;
+                }
+            } else if (wcscmp(argv[i], L"--mode") == 0 && i + 1 < argc) {
                 const wchar_t* m = argv[++i];
                 if (wcscmp(m, L"disabled") == 0)       InterlockedExchange(&sh.ctl->mode, dcf_drv::MODE_DISABLED);
                 else if (wcscmp(m, L"whitelist") == 0) InterlockedExchange(&sh.ctl->mode, dcf_drv::MODE_WHITELIST);
@@ -225,7 +322,8 @@ int wmain(int argc, wchar_t** argv) {
 
         PrintStatus(sh.ctl);
         printf("Daemon running (ring offload active: %ls, 32 MiB).\n", dcf_drv::kDataRingMemName);
-        printf("Press F12 in any attached DX11 window to trigger capture, or Ctrl+C to exit.\n");
+        printf("Press F12 to capture (%s), or Ctrl+C to exit.\n",
+               hotkeyApi == 12 ? "D3D12" : hotkeyApi == 11 ? "D3D11" : "all APIs");
         fflush(stdout);
 
         bool wasDown = false;
@@ -234,8 +332,7 @@ int wmain(int argc, wchar_t** argv) {
             if (vk > 0) {
                 bool isDown = (GetAsyncKeyState(static_cast<int>(vk)) & 0x8000) != 0;
                 if (isDown && !wasDown) {
-                    LONG seq = InterlockedIncrement(&sh.ctl->globalTriggerSeq);
-                    printf("[hotkey] Triggered global capture seq=%ld\n", seq);
+                    Trigger(sh.ctl, hotkeyApi, 0, nullptr);
                     fflush(stdout);
                 }
                 wasDown = isDown;
@@ -259,7 +356,11 @@ int wmain(int argc, wchar_t** argv) {
         return 0;
     }
     if (wcscmp(cmd, L"list") == 0) {
-        PrintProcesses(sh.ctl);
+        if (argc > 3 || (argc == 3 && wcscmp(argv[2], L"--json"))) {
+            PrintUsage();
+            return 1;
+        }
+        PrintProcesses(sh.ctl, argc == 3);
         return 0;
     }
     if (wcscmp(cmd, L"mode") == 0 && argc >= 3) {
@@ -291,40 +392,8 @@ int wmain(int argc, wchar_t** argv) {
         return 0;
     }
     if (wcscmp(cmd, L"capture") == 0) {
-        if (argc == 2 || wcscmp(argv[2], L"--all") == 0) {
-            LONG seq = InterlockedIncrement(&sh.ctl->globalTriggerSeq);
-            printf("Triggered global capture seq=%ld\n", seq);
-            return 0;
-        }
-        if (wcscmp(argv[2], L"--pid") == 0 && argc >= 4) {
-            LONG targetPid = _wtol(argv[3]);
-            for (uint32_t i = 0; i < dcf_drv::kMaxProcs; ++i) {
-                if (sh.ctl->procs[i].inUse && sh.ctl->procs[i].pid == targetPid) {
-                    LONG seq = InterlockedIncrement(&sh.ctl->procs[i].triggerSeq);
-                    printf("Triggered capture for PID %ld (%ls), seq=%ld\n",
-                           targetPid, sh.ctl->procs[i].exeName, seq);
-                    return 0;
-                }
-            }
-            fprintf(stderr, "PID %ld not found in attached processes.\n", targetPid);
-            return 1;
-        }
-        if (wcscmp(argv[2], L"--exe") == 0 && argc >= 4) {
-            int matched = 0;
-            for (uint32_t i = 0; i < dcf_drv::kMaxProcs; ++i) {
-                if (sh.ctl->procs[i].inUse && dcf_drv::EqualsIgnoreCase(sh.ctl->procs[i].exeName, argv[3])) {
-                    LONG seq = InterlockedIncrement(&sh.ctl->procs[i].triggerSeq);
-                    printf("Triggered capture for %ls (PID %ld), seq=%ld\n",
-                           sh.ctl->procs[i].exeName, sh.ctl->procs[i].pid, seq);
-                    ++matched;
-                }
-            }
-            if (matched == 0) {
-                fprintf(stderr, "No attached process matched exe '%ls'.\n", argv[3]);
-                return 1;
-            }
-            return 0;
-        }
+        const int result = Capture(sh.ctl, argc, argv);
+        if (result != 2) return result;
     }
 
     PrintUsage();

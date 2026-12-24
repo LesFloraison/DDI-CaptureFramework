@@ -30,6 +30,7 @@ struct ReadinessStatus {
 };
 
 struct ProcessSnapshot {
+    LONG                 api          = 11;
     DWORD                pid          = 0;
     std::wstring         exeName;
     dcf_drv::CaptureState state        = dcf_drv::CAP_IDLE;
@@ -39,7 +40,7 @@ struct ProcessSnapshot {
     std::wstring         lastCapturePath;
 };
 
-// Hosts Local\DcfSharedCtl_v1 + embedded 32 MiB CaptureRingSink inside dcf_launcher.exe.
+// Hosts Local\DcfSharedCtl_v2 + embedded 32 MiB CaptureRingSink inside dcf_launcher.exe.
 class ControlHost {
 public:
     ControlHost() = default;
@@ -65,7 +66,8 @@ public:
     static ReadinessStatus EvaluateReadiness(const SystemHealthStatus& health,
                                              bool ringRunning,
                                              const std::vector<ProcessSnapshot>& procs,
-                                             int hotkeyVk);
+                                             int hotkeyVk,
+                                             LONG api = 11);
 
 private:
     struct FpsTrack {
@@ -78,6 +80,7 @@ private:
     dcf_drv::DcfSharedControl*        ctl_        = nullptr;
     dcf_ctl::CaptureRingSink            ringSink_;
     bool                               hotkeyWasDown_ = false;
+    LONG                               api_           = 11;
     std::unordered_map<DWORD, FpsTrack> fpsTracks_;
 };
 
