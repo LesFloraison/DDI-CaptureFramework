@@ -72,7 +72,7 @@ struct Heap {
     UINT64 size{};
     D3D12DDI_CPU_PAGE_PROPERTY cpu{};
     void* mapped{};
-    Bytes saved;
+    std::shared_ptr<Bytes> saved;
 };
 struct Frame;
 struct Resource : Object {
@@ -131,7 +131,7 @@ struct List : Object {
     struct Binding { DH heap; UINT start; UINT count = 1; bool clear = false; size_t position = 0; };
     std::vector<Binding> tables;
     std::unordered_set<Id> writes, outputs;
-    std::unordered_set<Id> reads, boundTargets;
+    std::unordered_set<Id> reads, boundTargets, unorderedAccess;
     std::unordered_map<Id,size_t> firstWrite;
     void markWrite(Id rid) {
         writes.insert(rid);
@@ -141,6 +141,8 @@ struct List : Object {
         for (auto rid : boundTargets) markWrite(rid);
     }
     ResourceHandle displaySource{};
+    bool openedDestination = false;
+    UINT copyCount = 0;
     bool closed = false;
 
     void reset() {
@@ -148,7 +150,9 @@ struct List : Object {
         commands.Clear(); objects.clear(); resources.clear(); transitions.clear();
         roots = {}; tables.clear(); copies.clear(); outputs.clear(); writes.clear(); reads.clear();
         displaySource = {};
-        firstWrite.clear(); boundTargets.clear();
+        openedDestination = false;
+        copyCount = 0;
+        firstWrite.clear(); boundTargets.clear(); unorderedAccess.clear();
         closed = false;
     }
     void fail(const char* why) { if (!error) error = why; }
@@ -587,6 +591,11 @@ void Allocation(HRESULT hr, DeviceHandle d, const D3D12DDIARG_CREATEHEAP_0001* a
     if (t->Flags & D3D12DDI_RESOURCE_FLAG_0022_UNORDERED_ACCESS) rd.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     r->crossAdapter = (t->Flags & D3D12DDI_RESOURCE_FLAG_0003_CROSS_ADAPTER) != 0;
     r->state = StateFor(t->InitialBarrierLayout);
+    if (auto alias = lookup(dev.resources,t->ReuseBufferGPUVA.BaseAddress.UMD.hResource)) {
+        r->offset = alias->offset + t->ReuseBufferGPUVA.BaseAddress.UMD.Offset;
+        r->heap = alias->heap;
+        if (alias->address) r->address = alias->address + t->ReuseBufferGPUVA.BaseAddress.UMD.Offset;
+    }
     // Runtime buffer allocations may expose UAV capability to the UMD even
     // for uploads. D3D12 committed upload/readback buffers forbid that flag.
     if (r->heap && r->heap->cpu != D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE &&
@@ -595,16 +604,25 @@ void Allocation(HRESULT hr, DeviceHandle d, const D3D12DDIARG_CREATEHEAP_0001* a
         r->state = r->heap->cpu == D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE
             ? D3D12_RESOURCE_STATE_GENERIC_READ : D3D12_RESOURCE_STATE_COPY_DEST;
     }
-    if (auto alias = lookup(dev.resources,t->ReuseBufferGPUVA.BaseAddress.UMD.hResource)) {
-        r->offset = alias->offset + t->ReuseBufferGPUVA.BaseAddress.UMD.Offset;
-        r->heap = alias->heap;
-        if (alias->address) r->address = alias->address + t->ReuseBufferGPUVA.BaseAddress.UMD.Offset;
-    }
 }
 void Mapped(HRESULT hr, DeviceHandle d, D3D12DDI_HHEAP h, void** ptr) {
     if (SUCCEEDED(hr) && ptr) if (auto mem = lookup(device(d).heaps,h)) mem->mapped = *ptr;
 }
 constexpr uint64_t maxShadowBytes = 256ull << 20;
+constexpr uint64_t maxMirrorBudget = 2ull << 30;
+// Count shared storage once, including copies that survive a frame boundary.
+// All mirror allocations, snapshots and releases are serialized by Lock().
+std::shared_ptr<Bytes> AllocateMirror(size_t size) {
+    static uint64_t used = 0;
+    if (!size || size > maxShadowBytes || size > maxMirrorBudget-used) return {};
+    struct Storage {
+        Bytes data;
+        explicit Storage(size_t n) : data(n) { used += n; }
+        ~Storage() { used -= data.size(); }
+    };
+    auto storage = std::make_shared<Storage>(size);
+    return {storage,&storage->data};
+}
 // Reading a WRITE_COMBINE mapping with scalar loads can stall each cache line.
 // Use aligned streaming loads where supported and never touch allocation padding.
 void ReadUpload(uint8_t* dst,const uint8_t* src,size_t size) {
@@ -634,8 +652,9 @@ void Unmap(DeviceHandle d,D3D12DDI_HHEAP h) {
         if (r->heap == mem && r->desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER &&
             r->offset <= mem->size && r->desc.Width <= mem->size - r->offset)
             used = (std::max)(used,r->offset + r->desc.Width);
-    mem->saved.resize(used);
-    if (used) ReadUpload(mem->saved.data(),data,size_t(used));
+    if (mem->saved && mem->saved->size() != used) mem->saved.reset();
+    if (!mem->saved) mem->saved = AllocateMirror(size_t(used));
+    if (mem->saved) ReadUpload(mem->saved->data(),data,size_t(used));
 }
 void VirtualAddress(D3D12DDI_GPU_VIRTUAL_ADDRESS address,DeviceHandle d,ResourceHandle h) {
     if (auto r = lookup(device(d).resources,h)) {
@@ -910,6 +929,7 @@ template<bool Compute, D3D12_ROOT_PARAMETER_TYPE Type>
 void RootView(ListHandle h,UINT index,D3D12DDI_GPU_VIRTUAL_ADDRESS address) {
     auto& l = list(h);
     auto [r,offset] = owner(h.pDrvPrivate).buffer(address);
+    if constexpr (Type == D3D12_ROOT_PARAMETER_TYPE_UAV) if (r) l.unorderedAccess.insert(r->id);
     WriteSetRootView(l.commands,l.id,Compute,index,Type,address ? l.read(r) : 0,offset);
 }
 template<bool Compute>
@@ -1028,6 +1048,7 @@ void Barriers(ListHandle h,UINT n,const D3D12DDIARG_BARRIER_0094* barriers) {
 void CopyBuffer(ListHandle h,Placement dst,Placement src,UINT64 bytes) {
     auto& l = list(h);
     auto& dev = owner(h.pDrvPrivate);
+    ++l.copyCount;
     auto a = dst.BaseAddress.UMD,b = src.BaseAddress.UMD;
     auto to = lookup(dev.resources,a.hResource),from = lookup(dev.resources,b.hResource);
     WriteCopyBufferRegion(l.commands,l.id,l.resource(to),a.Offset,l.read(from),b.Offset,bytes);
@@ -1064,13 +1085,16 @@ void CopyResource(ListHandle h,ResourceHandle dst,ResourceHandle src) {
     auto& l = list(h);
     auto& dev = owner(h.pDrvPrivate);
     auto to = lookup(dev.resources,dst),from = lookup(dev.resources,src);
+    ++l.copyCount;
     // On hybrid systems DXGI hands the rendered image to the display adapter
     // using an internal cross-adapter copy instead of a native Present DDI.
     if (!dev.nativePresent && from && l.type == D3D12_COMMAND_LIST_TYPE_COPY &&
         (from->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) &&
         (dev.opened.contains(dst.pDrvPrivate) || (to && to->crossAdapter))) {
         l.displaySource = src;
-        return;
+        // Delay classifying the candidate until execution, when the source's
+        // submission history is known. Preserve ordinary tracked copies.
+        if (!to) { l.openedDestination = true; return; }
     }
     WriteCopyResource(l.commands,l.id,l.resource(to),l.read(from));
     if (to && from) {
@@ -1087,6 +1111,7 @@ void CopyTexture(ListHandle h,const Placement* dst,D3D12DDIARG_PLACED_RESOURCE d
                  const D3D12DDI_BOX* box) {
     auto& l = list(h);
     auto& dev = owner(h.pDrvPrivate);
+    ++l.copyCount;
     if (!dst || !src) { l.fail("missing texture copy location"); return; }
     const auto a = dst->BaseAddress.UMD, b = src->BaseAddress.UMD;
     auto to = lookup(dev.resources,a.hResource), from = lookup(dev.resources,b.hResource);
@@ -1150,10 +1175,12 @@ std::shared_ptr<Bytes> Contents(const Res& r) {
     if (r->heap && r->heap->cpu == D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE) {
         const auto& m = *r->heap;
         const auto size = r->desc.Width;
-        const auto capacity = m.mapped ? m.size : m.saved.size();
+        if (!m.mapped && !m.saved) return {};
+        const auto capacity = m.mapped ? m.size : m.saved->size();
         if (r->offset > capacity || size > capacity - r->offset || size > maxShadowBytes) return {};
-        auto ptr = (m.mapped ? static_cast<const uint8_t*>(m.mapped) : m.saved.data()) + r->offset;
-        auto data = std::make_shared<Bytes>(size);
+        auto ptr = (m.mapped ? static_cast<const uint8_t*>(m.mapped) : m.saved->data()) + r->offset;
+        auto data = AllocateMirror(size_t(size));
+        if (!data) return {};
         ReadUpload(data->data(),ptr,size_t(size));
         return data;
     }
@@ -1228,9 +1255,9 @@ void SimulateCopy(const Copy& copy) {
     auto keep = source.shadow;
     if (source.heap && source.heap->cpu == D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE) {
         const auto& mem = *source.heap;
-        capacity = mem.mapped ? mem.size : mem.saved.size();
+        capacity = mem.mapped ? mem.size : mem.saved ? mem.saved->size() : 0;
         if (source.offset >= capacity) { dst.reset(); return; }
-        input = (mem.mapped ? static_cast<const uint8_t*>(mem.mapped) : mem.saved.data()) + source.offset;
+        input = (mem.mapped ? static_cast<const uint8_t*>(mem.mapped) : mem.saved->data()) + source.offset;
         capacity = (std::min)(capacity-source.offset, source.desc.Width);
     } else if (keep) {
         input = keep->data();
@@ -1245,8 +1272,13 @@ void SimulateCopy(const Copy& copy) {
     if (!input || size > maxShadowBytes || !fits(copy.from,copy.srcPitch,capacity) ||
         !fits(copy.to,copy.dstPitch,size)) { dst.reset(); return; }
     copy.dst->history = "copied";
-    if (!dst || dst->size()!=size) dst = std::make_shared<Bytes>(size);
-    if (dst.use_count() > 1) dst = std::make_shared<Bytes>(*dst);
+    if (!dst || dst->size()!=size) dst = AllocateMirror(size_t(size));
+    if (dst.use_count() > 1) {
+        auto replacement = AllocateMirror(size_t(size));
+        if (replacement) std::memcpy(replacement->data(),dst->data(),size_t(size));
+        dst = std::move(replacement);
+    }
+    if (!dst) {copy.dst->history = "mirror budget exceeded"; return;}
     for (UINT y=0; y<copy.rows; ++y)
         ReadUpload(dst->data()+copy.to+UINT64(y)*copy.dstPitch,
                    input+copy.from+UINT64(y)*copy.srcPitch,size_t(copy.size));
@@ -1326,6 +1358,23 @@ void Device::execute(const std::shared_ptr<List>& list,const std::shared_ptr<Que
     }
     for (auto& t : l.transitions) t.resource->transition(t.sub,t.after);
     for (auto& c : l.copies) SimulateCopy(c);
+    // A shader may have updated any bound UAV. Drop stale CPU copies even
+    // when a shader wrote data that cannot be inspected at the DDI boundary.
+    auto invalidate = [](const Res& r) {
+        if (!r) return;
+        r->shadow.reset();
+        r->producer.reset();
+        r->history = "GPU unordered access";
+    };
+    for (auto rid : l.unorderedAccess) if (l.resources.contains(rid)) invalidate(l.resources.at(rid));
+    for (auto& binding : l.tables) {
+        auto& views = binding.heap->views;
+        for (UINT i=0;i<binding.count;++i) {
+            auto it = views.find(binding.start+i);
+            if (it != views.end() && it->second.dest.uav.ViewDimension != D3D12_UAV_DIMENSION_UNKNOWN)
+                invalidate(it->second.resource);
+        }
+    }
     for (auto id : l.outputs) if (l.writes.contains(id) && l.resources.contains(id)) {
         auto& target = *l.resources[id];
         target.shadow.reset();
@@ -1343,7 +1392,8 @@ void Execute(QueueHandle h,UINT n,const ListHandle* handles) {
             dev.lastDirect = q;
             dev.rendered.insert(l->outputs.begin(),l->outputs.end());
         }
-        if (!dev.nativePresent && l->displaySource.pDrvPrivate) {
+        if (!dev.nativePresent && l->displaySource.pDrvPrivate &&
+            l->closed && !l->error && l->copyCount == 1 && q->type == D3D12_COMMAND_LIST_TYPE_COPY) {
             auto source = lookup(dev.resources,l->displaySource);
             auto direct = dev.lastDirect.lock();
             if (source && direct && dev.rendered.contains(source->id)) {
@@ -1356,6 +1406,8 @@ void Execute(QueueHandle h,UINT n,const ListHandle* handles) {
                 continue;
             }
         }
+        if (l->openedDestination && dev.frame)
+            dev.frame->fail("ambiguous shared surface copy");
         dev.execute(l,q);
     }
 }
@@ -1500,7 +1552,7 @@ void DestroyAllocation(DeviceHandle d,D3D12DDI_HHEAP heap,ResourceHandle resourc
     if (heap.pDrvPrivate) {
         if (auto mem = lookup(device(d).heaps,heap)) {
             mem->mapped = nullptr;
-            Bytes{}.swap(mem->saved);
+            mem->saved.reset();
         }
         device(d).heaps.erase(heap.pDrvPrivate);
     }
