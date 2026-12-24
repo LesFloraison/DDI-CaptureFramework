@@ -62,7 +62,9 @@ bool CaptureIpcClient::TryClaimSlotLocked() {
         if (InterlockedCompareExchange(&e.inUse, 1, 0) == 0) {
             InterlockedExchange(&e.pid, static_cast<LONG>(pid_));
             InterlockedExchange(&e.captureState, dcf_drv::CAP_IDLE);
+            InterlockedExchange(&e.triggerApi, 0);
             InterlockedExchange(&e.triggerSeq, 0);
+            InterlockedExchange(&e.api, 0);
             InterlockedExchange64(&e.frameCount, 0);
             InterlockedExchange64(&e.lastHeartbeatMs, static_cast<LONG64>(GetTickCount64()));
             InterlockedExchange(&e.captureCount, 0);
@@ -84,7 +86,9 @@ bool CaptureIpcClient::TryClaimSlotLocked() {
             if (InterlockedCompareExchange(&e.pid, static_cast<LONG>(pid_), existingPid) == existingPid) {
                 InterlockedExchange(&e.inUse, 1);
                 InterlockedExchange(&e.captureState, dcf_drv::CAP_IDLE);
+                InterlockedExchange(&e.triggerApi, 0);
                 InterlockedExchange(&e.triggerSeq, 0);
+                InterlockedExchange(&e.api, 0);
                 InterlockedExchange64(&e.frameCount, 0);
                 InterlockedExchange64(&e.lastHeartbeatMs, static_cast<LONG64>(GetTickCount64()));
                 InterlockedExchange(&e.captureCount, 0);
@@ -161,7 +165,7 @@ void CaptureIpcClient::Shutdown() {
     ReleaseSRWLockExclusive(&lock_);
 }
 
-bool CaptureIpcClient::PollTriggerOnPresent(uint64_t frameCount) {
+bool CaptureIpcClient::PollTriggerOnPresent(uint64_t frameCount, LONG api) {
     if (!EnsureConnected()) {
         return false;
     }
@@ -170,12 +174,14 @@ bool CaptureIpcClient::PollTriggerOnPresent(uint64_t frameCount) {
     bool triggered = false;
     if (ctl_ && slotIdx_ >= 0) {
         auto& e = ctl_->procs[slotIdx_];
+        InterlockedExchange(&e.api, api);
         InterlockedExchange64(&e.frameCount, static_cast<LONG64>(frameCount));
         InterlockedExchange64(&e.lastHeartbeatMs, static_cast<LONG64>(GetTickCount64()));
 
         LONG curTrig = InterlockedCompareExchange(&e.triggerSeq, 0, 0);
         LONG curGlob = InterlockedCompareExchange(&ctl_->globalTriggerSeq, 0, 0);
-        if (curTrig != lastSeenTriggerSeq_) {
+        const LONG request = InterlockedCompareExchange(&e.triggerApi, 0, 0);
+        if (curTrig != lastSeenTriggerSeq_ && (!request || request == api)) {
             lastSeenTriggerSeq_ = curTrig;
             triggered = true;
         }

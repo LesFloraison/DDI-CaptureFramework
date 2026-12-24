@@ -20,13 +20,13 @@ constexpr uint32_t MakeFourCC(char a, char b, char c, char d) {
 constexpr uint64_t kRdcMagic           = MakeFourCC('R', 'D', 'O', 'C');
 constexpr uint32_t kRdcFileVersion     = 0x00000102u; // RDC v1.2
 constexpr uint64_t kD3D11SectionVer    = 0x14ULL;     // D3D11InitParams::CurrentVersion in RenderDoc v1.x
+constexpr uint64_t kD3D12SectionVer    = 0x20ULL; // RenderDoc 1.47 D3D12InitParams
 constexpr size_t   kLz4BlockSize       = 1024u * 1024u;
 
 // MachineIdent bits matching RenderDoc's MachineIdent_Windows | MachineIdent_Arch_x86 | MachineIdent_64bit
 constexpr uint64_t kMachineIdentWin64  = 0x10100001ULL;
 
-constexpr char     kDriverName[]       = "D3D11";
-constexpr uint8_t  kDriverNameLen      = sizeof(kDriverName); // includes null terminator (6)
+constexpr uint8_t  kDriverNameLen      = sizeof("D3D11"); // includes null terminator (6)
 constexpr char     kSectionName[]      = "renderdoc/internal/framecapture";
 constexpr uint32_t kSectionNameLen     = sizeof(kSectionName); // includes null terminator (32)
 
@@ -113,11 +113,11 @@ bool RdcStreamingWriter::Begin(const std::wstring& filePath,
                                uint64_t timeBase,
                                double timeFreq,
                                const RdcFileWriter::Thumbnail* thumb,
-                               bool compressLz4) {
+                               bool compressLz4, RdcDriverId driver) {
     if (active_) {
         Abort();
     }
-    if (filePath.empty()) {
+    if (filePath.empty() || (driver != kRdcDriver_D3D11 && driver != kRdcDriver_D3D12)) {
         return false;
     }
 
@@ -158,7 +158,9 @@ bool RdcStreamingWriter::Begin(const std::wstring& filePath,
 
     RdcCaptureMetaData meta = {};
     meta.machineIdent     = kMachineIdentWin64;
-    meta.driverID         = kRdcDriver_D3D11;
+    const char* driverName = driver == kRdcDriver_D3D12 ? "D3D12" : "D3D11";
+    sectionVersion_ = driver == kRdcDriver_D3D12 ? kD3D12SectionVer : kD3D11SectionVer;
+    meta.driverID         = driver;
     meta.driverNameLength = kDriverNameLen;
 
     RdcCaptureTimeBase tb = {};
@@ -173,7 +175,7 @@ bool RdcStreamingWriter::Begin(const std::wstring& filePath,
                               sizeof(RdcCaptureMetaData) + kDriverNameLen +
                               sizeof(RdcCaptureTimeBase));
     std::memset(fileHdr.progVersion, 0, sizeof(fileHdr.progVersion));
-    static constexpr char kProgVer[] = "v1.44 dcfcap";
+    static constexpr char kProgVer[] = "v1.47 dcfcap";
     std::memcpy(fileHdr.progVersion, kProgVer, sizeof(kProgVer));
 
     RdcBinarySectionHeader secHdr = {};
@@ -181,7 +183,7 @@ bool RdcStreamingWriter::Begin(const std::wstring& filePath,
     secHdr.sectionType        = kRdcSection_FrameCapture;
     secHdr.compressedLength   = 0;
     secHdr.uncompressedLength = 0;
-    secHdr.sectionVersion     = kD3D11SectionVer;
+    secHdr.sectionVersion     = sectionVersion_;
     secHdr.sectionFlags       = compressLz4_ ? kRdcSectionFlag_LZ4Compressed : kRdcSectionFlag_NoFlags;
     secHdr.sectionNameLength  = kSectionNameLen;
 
@@ -192,7 +194,7 @@ bool RdcStreamingWriter::Begin(const std::wstring& filePath,
         ok = WriteAllToFile(hFile, thumbPtr, thumbHdr.length);
     }
     ok = ok && WriteAllToFile(hFile, &meta, sizeof(meta));
-    ok = ok && WriteAllToFile(hFile, kDriverName, kDriverNameLen);
+    ok = ok && WriteAllToFile(hFile, driverName, kDriverNameLen);
     ok = ok && WriteAllToFile(hFile, &tb, sizeof(tb));
 
     secHeaderOffset_ = sizeof(RdcFileHeader) + sizeof(RdcThumbHeader) + thumbHdr.length +
@@ -300,7 +302,7 @@ bool RdcStreamingWriter::Finish() {
             secHdr.sectionType        = kRdcSection_FrameCapture;
             secHdr.compressedLength   = compressedBytes_;
             secHdr.uncompressedLength = uncompressedBytes_;
-            secHdr.sectionVersion     = kD3D11SectionVer;
+            secHdr.sectionVersion     = sectionVersion_;
             secHdr.sectionFlags       = compressLz4_ ? kRdcSectionFlag_LZ4Compressed : kRdcSectionFlag_NoFlags;
             secHdr.sectionNameLength  = kSectionNameLen;
             ok = WriteAllToFile(hFile, &secHdr, sizeof(secHdr));
@@ -321,19 +323,19 @@ void RdcStreamingWriter::Abort() {
     }
 }
 
-bool RdcFileWriter::WriteD3D11CaptureFile(const std::wstring& filePath,
+static bool WriteCaptureFile(RdcDriverId driver, const std::wstring& filePath,
                                           const uint8_t* frameCaptureData,
                                           size_t frameCaptureSize,
                                           uint64_t timeBase,
                                           double timeFreq,
-                                          const Thumbnail* thumb,
+                                          const RdcFileWriter::Thumbnail* thumb,
                                           bool compressLz4) {
     if (filePath.empty() || (!frameCaptureData && frameCaptureSize > 0)) {
         return false;
     }
 
     RdcStreamingWriter writer;
-    if (!writer.Begin(filePath, timeBase, timeFreq, thumb, compressLz4)) {
+    if (!writer.Begin(filePath, timeBase, timeFreq, thumb, compressLz4, driver)) {
         return false;
     }
     if (frameCaptureSize > 0 && !writer.Write(frameCaptureData, frameCaptureSize)) {
@@ -341,6 +343,28 @@ bool RdcFileWriter::WriteD3D11CaptureFile(const std::wstring& filePath,
         return false;
     }
     return writer.Finish();
+}
+
+bool RdcFileWriter::WriteD3D11CaptureFile(const std::wstring& filePath,
+                                          const uint8_t* frameCaptureData,
+                                          size_t frameCaptureSize,
+                                          uint64_t timeBase,
+                                          double timeFreq,
+                                          const Thumbnail* thumb,
+                                          bool compressLz4) {
+    return WriteCaptureFile(kRdcDriver_D3D11, filePath, frameCaptureData, frameCaptureSize,
+                            timeBase, timeFreq, thumb, compressLz4);
+}
+
+bool RdcFileWriter::WriteD3D12CaptureFile(const std::wstring& filePath,
+                                          const uint8_t* frameCaptureData,
+                                          size_t frameCaptureSize,
+                                          uint64_t timeBase,
+                                          double timeFreq,
+                                          const Thumbnail* thumb,
+                                          bool compressLz4) {
+    return WriteCaptureFile(kRdcDriver_D3D12, filePath, frameCaptureData, frameCaptureSize,
+                            timeBase, timeFreq, thumb, compressLz4);
 }
 
 } // namespace dcf

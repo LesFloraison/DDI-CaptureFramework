@@ -23,6 +23,7 @@ enum ChunkFlags : uint32_t {
 enum RdcDriverId : uint32_t {
     kRdcDriver_Unknown = 0,
     kRdcDriver_D3D11   = 1,
+    kRdcDriver_D3D12   = 4,
 };
 
 enum RdcSectionType : uint32_t {
@@ -174,7 +175,7 @@ private:
     bool        ended_           = false;
 };
 
-// Self-contained RDC v1.2 file writer ('RDOC' magic, FrameCapture section v0x14).
+// Self-contained RDC v1.2 file writer ('RDOC' magic, FrameCapture D3D11 or D3D12 section).
 class RdcFileWriter {
 public:
     struct Thumbnail {
@@ -187,6 +188,13 @@ public:
     // Supports LZ4 streaming compression (SectionFlags::LZ4Compressed, 1 MiB blocks)
     // matching RenderDoc's lz4io.cpp exactly.
     static bool WriteD3D11CaptureFile(const std::wstring& filePath,
+                                      const uint8_t* frameCaptureData,
+                                      size_t frameCaptureSize,
+                                      uint64_t timeBase = 0,
+                                      double timeFreq = 1.0,
+                                      const Thumbnail* thumb = nullptr,
+                                      bool compressLz4 = true);
+    static bool WriteD3D12CaptureFile(const std::wstring& filePath,
                                       const uint8_t* frameCaptureData,
                                       size_t frameCaptureSize,
                                       uint64_t timeBase = 0,
@@ -208,7 +216,8 @@ public:
                uint64_t timeBase = 0,
                double timeFreq = 1.0,
                const RdcFileWriter::Thumbnail* thumb = nullptr,
-               bool compressLz4 = true);
+               bool compressLz4 = true,
+               RdcDriverId driver = kRdcDriver_D3D11);
 
     bool Write(const uint8_t* data, size_t size);
     bool Finish();
@@ -227,6 +236,7 @@ private:
     void*                lz4Stream_         = nullptr; // LZ4_stream_t*
     bool                 compressLz4_       = true;
     bool                 active_            = false;
+    uint64_t             sectionVersion_    = 0;
     uint64_t             secHeaderOffset_   = 0;
     uint64_t             uncompressedBytes_ = 0;
     uint64_t             compressedBytes_   = 0;

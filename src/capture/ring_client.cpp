@@ -124,7 +124,8 @@ bool RingStreamClient::IsDaemonAliveLocked() const {
 bool RingStreamClient::BeginSession(uint32_t frameNumber,
                                     uint64_t timeBase,
                                     double timeFreq,
-                                    const wchar_t* exeName) {
+                                    const wchar_t* exeName, uint32_t api) {
+    if (api != 11 && api != 12) return false;
     if (!EnsureConnected()) {
         return false;
     }
@@ -168,12 +169,13 @@ bool RingStreamClient::BeginSession(uint32_t frameNumber,
     InterlockedExchange64(&hdr_->writePos, 0);
     InterlockedExchange64(&hdr_->readPos, 0);
     hdr_->frameNumber = frameNumber;
+    hdr_->api = api;
     hdr_->timeBase    = timeBase;
     hdr_->timeFreq    = (timeFreq > 0.0) ? timeFreq : 1.0;
     if (exeName && exeName[0] != L'\0') {
         wcsncpy_s(hdr_->exeName, dcf_drv::kMaxExeNameLen, exeName, _TRUNCATE);
     } else {
-        wcsncpy_s(hdr_->exeName, dcf_drv::kMaxExeNameLen, L"d3d11_app", _TRUNCATE);
+        wcsncpy_s(hdr_->exeName, dcf_drv::kMaxExeNameLen, api == 12 ? L"d3d12_app" : L"d3d11_app", _TRUNCATE);
     }
     hdr_->outFilePath[0] = L'\0';
 

@@ -222,7 +222,9 @@ void CaptureRingSink::ProcessOneSession() {
     const ULONGLONG tStartMs = GetTickCount64();
 
     dcf::RdcStreamingWriter writer;
-    if (!writer.Begin(outPath, timeBase, timeFreq, nullptr, true)) {
+    const uint32_t api = hdr_->api;
+    const auto driver = api == 12 ? dcf::kRdcDriver_D3D12 : dcf::kRdcDriver_D3D11;
+    if ((api != 11 && api != 12) || !writer.Begin(outPath, timeBase, timeFreq, nullptr, true, driver)) {
         const DWORD err = GetLastError();
         fprintf(stderr, "[sink] Failed to open output RDC '%ls' (err=%lu)\n",
                 outPath.c_str(), err);
@@ -234,6 +236,7 @@ void CaptureRingSink::ProcessOneSession() {
         ev.success     = false;
         ev.pid         = pid;
         ev.frameNumber = frameNum;
+        ev.api         = api;
         ev.exeName     = exeCopy;
         ev.filePath    = outPath;
         ev.message     = L"Failed to create output .rdc file";
@@ -311,6 +314,7 @@ void CaptureRingSink::ProcessOneSession() {
         ev.success     = true;
         ev.pid         = pid;
         ev.frameNumber = frameNum;
+        ev.api         = api;
         ev.rawBytes    = writer.UncompressedBytes();
         ev.lz4Bytes    = writer.CompressedBytes();
         ev.elapsedMs   = elapsedMs;
@@ -335,6 +339,7 @@ void CaptureRingSink::ProcessOneSession() {
         ev.success     = false;
         ev.pid         = pid;
         ev.frameNumber = frameNum;
+        ev.api         = api;
         ev.elapsedMs   = GetTickCount64() - tStartMs;
         ev.exeName     = exeCopy;
         ev.filePath    = outPath;

@@ -12,6 +12,7 @@ namespace dcf_ctl {
 struct CaptureCompletedEvent {
     bool         success     = false;
     DWORD        pid         = 0;
+    uint32_t     api         = 0;
     uint32_t     frameNumber = 0;
     uint64_t     rawBytes    = 0;
     uint64_t     lz4Bytes    = 0;
@@ -24,7 +25,7 @@ struct CaptureCompletedEvent {
 using CaptureEventCallback = std::function<void(const CaptureCompletedEvent&)>;
 
 // Out-of-process capture sink running inside dcf_ctl.exe or dcf_launcher.exe.
-// Receives raw aligned D3D11 RDC chunks over Local\DcfDataRing_v1, performs
+// Receives raw aligned D3D11/D3D12 RDC chunks over Local\DcfDataRing_v2, performs
 // 1 MiB streaming LZ4 compression, and writes the .rdc file to disk.
 class CaptureRingSink {
 public:

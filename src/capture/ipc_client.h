@@ -8,7 +8,7 @@
 
 namespace dcf {
 
-// Manages this process's registration and trigger polling against Local\DcfSharedCtl_v1.
+// Manages this process's registration and trigger polling against Local\DcfSharedCtl_v2.
 class CaptureIpcClient {
 public:
     static CaptureIpcClient& Get();
@@ -19,7 +19,7 @@ public:
 
     // Called once per Present/frame boundary. Updates heartbeat + frameCount,
     // and returns true if a new capture trigger (per-process or global) arrived.
-    bool PollTriggerOnPresent(uint64_t frameCount);
+    bool PollTriggerOnPresent(uint64_t frameCount, LONG api = 11);
 
     void SetCaptureState(dcf_drv::CaptureState st);
     void RecordCaptureSaved(const std::wstring& fullPath);

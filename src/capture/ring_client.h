@@ -8,7 +8,7 @@
 
 namespace dcf {
 
-// Target-side streaming client for Local\DcfDataRing_v1 (zero CreateFileW / zero LZ4).
+// Target-side streaming client for Local\DcfDataRing_v2 (zero CreateFileW / zero LZ4).
 class RingStreamClient {
 public:
     static RingStreamClient& Get();
@@ -19,7 +19,7 @@ public:
     bool BeginSession(uint32_t frameNumber,
                       uint64_t timeBase,
                       double timeFreq,
-                      const wchar_t* exeName);
+                      const wchar_t* exeName, uint32_t api = 11);
     bool WriteBytes(const uint8_t* data, size_t size);
     bool EndSession(std::wstring& outSavedPath);
     void AbortSession();
