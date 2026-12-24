@@ -366,10 +366,6 @@ void watch(Fn& fn) {
 void Shader(DeviceHandle d, const D3D12DDIARG_CREATE_SHADER_0026* a, D3D12DDI_HSHADER h) {
     auto& code = device(d).shaders[h.pDrvPrivate];
     RecoverShader(*a,code);
-    static int samples = 0;
-    if (samples++ < 10) dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(),3,"ddi12",
-        "shader container %zu bytes %08x %08x flags=%x",code.size(),a->pShaderCode?a->pShaderCode[0]:0,
-        a->pShaderCode?a->pShaderCode[1]:0,UINT(a->Flags));
 }
 void Layout(DeviceHandle d, const D3D12DDIARG_CREATEELEMENTLAYOUT_0010* a, D3D12DDI_HELEMENTLAYOUT h) {
     auto& v = device(d).layouts[h.pDrvPrivate];
@@ -473,9 +469,6 @@ void Pipeline(HRESULT hr, DeviceHandle d, const D3D12DDIARG_CREATE_PIPELINE_STAT
     g.BlendState = lookup(dev.blends,a->hBlendState);
     g.DepthStencilState = lookup(dev.depths,a->hDepthStencilState);
     g.SampleMask = a->SampleMask;
-    static int masks = 0;
-    if (masks++ < 6) dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(),3,"ddi12",
-        "PSO mask=%08x writeMask=%x RTs=%u",g.SampleMask,UINT(g.BlendState.RenderTarget[0].RenderTargetWriteMask),a->NumRenderTargets);
     g.IBStripCutValue = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE(a->IBStripCutValue);
     g.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE(a->PrimitiveTopologyType);
     g.NumRenderTargets = a->NumRenderTargets;
@@ -583,10 +576,6 @@ void Allocation(HRESULT hr, DeviceHandle d, const D3D12DDIARG_CREATEHEAP_0001* a
     if (t->Flags & D3D12DDI_RESOURCE_FLAG_0022_UNORDERED_ACCESS) rd.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     r->crossAdapter = (t->Flags & D3D12DDI_RESOURCE_FLAG_0003_CROSS_ADAPTER) != 0;
     r->state = StateFor(t->InitialBarrierLayout);
-    static int allocations = 0;
-    if (allocations++ < 8 || rd.Width >= (16ull << 20)) dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(),3,"ddi12",
-        "resource #%llu %llux%u flags=%x layout=%x cpu=%u",r->id,rd.Width,rd.Height,UINT(t->Flags),
-        UINT(t->InitialBarrierLayout),r->heap ? UINT(r->heap->cpu) : 0);
     // Runtime buffer allocations may expose UAV capability to the UMD even
     // for uploads. D3D12 committed upload/readback buffers forbid that flag.
     if (r->heap && r->heap->cpu != D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE &&
@@ -596,9 +585,6 @@ void Allocation(HRESULT hr, DeviceHandle d, const D3D12DDIARG_CREATEHEAP_0001* a
             ? D3D12_RESOURCE_STATE_GENERIC_READ : D3D12_RESOURCE_STATE_COPY_DEST;
     }
     if (auto alias = lookup(dev.resources,t->ReuseBufferGPUVA.BaseAddress.UMD.hResource)) {
-        static int aliases = 0;
-        if (aliases++ < 7) dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(),3,"ddi12",
-            "alias #%llu on #%llu offset=%llu",r->id,alias->id,t->ReuseBufferGPUVA.BaseAddress.UMD.Offset);
         r->offset = alias->offset + t->ReuseBufferGPUVA.BaseAddress.UMD.Offset;
         r->heap = alias->heap;
         if (alias->address) r->address = alias->address + t->ReuseBufferGPUVA.BaseAddress.UMD.Offset;
@@ -643,9 +629,6 @@ void Unmap(DeviceHandle d,D3D12DDI_HHEAP h) {
 void VirtualAddress(D3D12DDI_GPU_VIRTUAL_ADDRESS address,DeviceHandle d,ResourceHandle h) {
     if (auto r = lookup(device(d).resources,h)) {
         r->address = address;
-        if (r->desc.Width >= 16ull<<20)
-            dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(),3,"ddi12","buffer #%llu VA=%llx heap=%llu cpu=%u",r->id,address,
-                r->heap ? r->heap->size : 0,r->heap?UINT(r->heap->cpu):0);
     }
 }
 void CreateDescriptors(HRESULT hr, DeviceHandle d, const D3D12DDIARG_CREATE_DESCRIPTOR_HEAP_0001* a, HeapHandle h) {
@@ -655,22 +638,15 @@ void CreateDescriptors(HRESULT hr, DeviceHandle d, const D3D12DDIARG_CREATE_DESC
         D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE : D3D12_DESCRIPTOR_HEAP_FLAG_NONE,0};
     WriteDescriptorHeap(p->create,p->id,p->desc);
     device(d).descriptors[h.pDrvPrivate] = p;
-    static int logs = 0;
-    if (logs++ < 12) dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(),3,"ddi12",
-        "DH #%llu type=%u flags=%u count=%u step=%u",p->id,UINT(a->Type),UINT(a->Flags),a->NumDescriptors,device(d).increments[a->Type]);
 }
 void HandleCPU(CpuHandle base, DeviceHandle d, HeapHandle h) {
     if (auto v = lookup(device(d).descriptors,h)) {
         v->cpu = base.ptr;
-        static int logs = 0;
-        if (logs++ < 12) dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(),3,"ddi12","DH #%llu cpu=%llx",v->id,UINT64(base.ptr));
     }
 }
 void HandleGPU(GpuHandle base, DeviceHandle d, HeapHandle h) {
     if (auto v = lookup(device(d).descriptors,h)) {
         v->gpu = base.ptr;
-        static int logs = 0;
-        if (logs++ < 12) dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(),3,"ddi12","DH #%llu gpu=%llx",v->id,UINT64(base.ptr));
     }
 }
 void Stride(UINT bytes, DeviceHandle d, D3D12DDI_DESCRIPTOR_HEAP_TYPE type) {
@@ -679,8 +655,6 @@ void Stride(UINT bytes, DeviceHandle d, D3D12DDI_DESCRIPTOR_HEAP_TYPE type) {
 View* MakeView(DeviceHandle d,CpuHandle dst,const Res& r) {
     auto [heap,idx] = device(d).descriptor(dst.ptr);
     if (!heap) {
-        static int logs = 0;
-        if (logs++ < 6) dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(),3,"ddi12","MakeView miss %llx",UINT64(dst.ptr));
         return nullptr;
     }
     auto& v = heap->views[idx];
@@ -811,9 +785,6 @@ Descriptor Target(ListHandle h,CpuHandle handle) {
             return v.dest;
         }
     }
-    static int misses = 0;
-    if (misses++ < 5) dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(),3,"ddi12",
-        "target miss %llx heap=%llu idx=%u",UINT64(handle.ptr),heap?heap->id:0,idx);
     l.fail("render target view unavailable");
     return {};
 }
@@ -891,9 +862,6 @@ void RootTable(ListHandle h,UINT index,GpuHandle handle) {
     auto& l = list(h);
     auto [heap,idx] = owner(h.pDrvPrivate).descriptor(handle.ptr,true);
     if (!heap) {
-        static int misses = 0;
-        if (misses++ < 5) dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(),3,"ddi12",
-            "table miss %llx index=%u",UINT64(handle.ptr),index);
         l.fail("GPU descriptor table not found");return;
     }
     auto root = l.roots[Compute];
@@ -1063,10 +1031,6 @@ void CopyResource(ListHandle h,ResourceHandle dst,ResourceHandle src) {
     auto& l = list(h);
     auto& dev = owner(h.pDrvPrivate);
     auto to = lookup(dev.resources,dst),from = lookup(dev.resources,src);
-    static int copies = 0;
-    if (copies++ < 5) dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(),3,"ddi12",
-        "resource copy #%llu to #%llu cross=%d rendered=%d list=%llu",from?from->id:0,
-        to?to->id:0,to && to->crossAdapter,from && dev.rendered.contains(from->id),l.id);
     // On hybrid systems DXGI hands the rendered image to the display adapter
     // using an internal cross-adapter copy instead of a native Present DDI.
     if (!dev.nativePresent && from && l.type == D3D12_COMMAND_LIST_TYPE_COPY &&
@@ -1104,8 +1068,9 @@ void CopyTexture(ListHandle h,const Placement* dst,D3D12DDIARG_PLACED_RESOURCE d
             fp.Footprint = {u.Format,u.VirtualWidth,u.VirtualHeight,u.VirtualDepth,u.Pitch};
         } else if (layout.pLayout && layout.Layout == D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED) {
             auto& u = *static_cast<const D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT*>(layout.pLayout);
-            UINT block = IsDxgiBlockFormat(u.Format) ? 4 : 1;
-            fp.Footprint = {u.Format,u.PhysicalWidth*block,u.PhysicalHeight*block,u.PhysicalDepth,u.Pitch};
+            // Physical dimensions in this DDI are already rounded up to a
+            // full compression block in texels, including the smallest mips.
+            fp.Footprint = {u.Format,u.PhysicalWidth,u.PhysicalHeight,u.PhysicalDepth,u.Pitch};
         } else { l.fail("unknown copy footprint"); return {}; }
         return {id,0,&fp};
     };
@@ -1209,11 +1174,6 @@ void SimulateCopy(const Copy& copy) {
         const UINT64 extra = UINT64(stride)*(copy.rows-1);
         return offset <= limit && extra <= limit-offset && copy.size <= limit-offset-extra;
     };
-    static int big = 0;
-    if ((size >= 16ull<<20 || !input) && big++ < 15)
-        dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(),3,"ddi12",
-            "mirror #%llu+%llu to #%llu+%llu bytes=%llu usable=%llu target=%llu",source.id,copy.from,
-            copy.dst->id,copy.to,copy.size,capacity,size);
     if (!input || size > maxShadowBytes || !fits(copy.from,copy.srcPitch,capacity) ||
         !fits(copy.to,copy.dstPitch,size)) { dst.reset(); return; }
     copy.dst->history = "copied";
@@ -1267,14 +1227,6 @@ void Device::execute(List& l,Queue& queue) {
     for (auto& c : l.copies) SimulateCopy(c);
     for (auto id : l.outputs) if (l.writes.contains(id) && l.resources.contains(id)) {
         auto& target = *l.resources[id];
-        static int reports = 0;
-        if (reports < 12 && target.desc.Width < 120 && target.desc.Height < 120 &&
-            target.desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM) {
-            ++reports;
-            dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(),3,"ddi12",
-                 "small RT #%llu produced at %llu list=%llu outputs=%zu refs=%zu bytes=%zu",id,frameNo,l.id,
-                 l.outputs.size(),l.resources.size(),l.commands.Size());
-        }
         target.shadow.reset();
         target.history = "rendered";
     }
@@ -1285,10 +1237,6 @@ void Execute(QueueHandle h,UINT n,const ListHandle* handles) {
     for (UINT i=0;i<n;++i) {
         auto l = lookup(dev.lists,handles[i]);
         if (!l) {if (dev.frame) dev.frame->fail("untracked command list"); continue;}
-        static int submissions = 0;
-        if (submissions++ < 7) dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(),3,"ddi12",
-            "submit list=%llu outputs=%zu type=%u queue=%u error=%s",l->id,l->outputs.size(),
-            UINT(l->type),UINT(q->type),l->error?l->error:"none");
         if (!dev.nativePresent && !l->outputs.empty() && q->type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
             dev.lastDirect = q;
             dev.rendered.insert(l->outputs.begin(),l->outputs.end());
