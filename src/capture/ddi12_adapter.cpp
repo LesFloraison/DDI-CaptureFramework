@@ -18,6 +18,7 @@
 
 #include <map>
 #include <functional>
+#include <deque>
 #include <bit>
 #include <stdexcept>
 
@@ -73,7 +74,9 @@ struct Heap {
     void* mapped{};
     Bytes saved;
 };
+struct Frame;
 struct Resource : Object {
+    std::weak_ptr<Frame> producer;
     std::shared_ptr<Heap> heap;
     D3D12_RESOURCE_DESC desc{};
     uint64_t address{}, offset{};
@@ -176,7 +179,10 @@ struct Frame {
     uint32_t number{};
     LARGE_INTEGER start{};
     const char* error = nullptr;
-    ByteStream objects, commands;
+    ByteStream objects, commands, prefix;
+    bool producer = false;
+    size_t retained = 0;
+    std::vector<Ref> definitions;
     bool usesDxil = false;
     std::unordered_set<Id> ids, written;
     std::map<Id, Snapshot> resources;
@@ -203,7 +209,11 @@ struct Frame {
         if (!ids.insert(obj->id).second) return;
         usesDxil |= obj->usesDxil;
         if (obj->parent) add(obj->parent);
-        objects.AppendAligned(obj->create);
+        if (producer) {
+            auto frozen = std::make_shared<Object>(*obj);
+            frozen->parent.reset();
+            definitions.push_back(std::move(frozen));
+        } else objects.AppendAligned(obj->create);
     }
 };
 struct Queue : Object {
@@ -221,6 +231,7 @@ T lookup(const Handles<T>& map, H handle) {
 struct Device {
     uint64_t frameNo{};
     std::unique_ptr<Frame> frame;
+    std::deque<std::shared_ptr<Frame>> producers;
     Handles<Bytes> shaders;
     Handles<std::vector<D3D12DDIARG_INPUT_ELEMENT_DESC>> layouts;
     Handles<D3D12_BLEND_DESC> blends;
@@ -267,7 +278,7 @@ struct Device {
         if (best) return {best,va-best->address};
         return {};
     }
-    void execute(List& list, Queue& queue);
+    void execute(const std::shared_ptr<List>& list,const std::shared_ptr<Queue>& queue);
     void present(Queue& queue, const D3D12DDIARG_PRESENT_0001& args);
 };
 struct Registry {
@@ -1131,7 +1142,41 @@ void SaveInitial(Frame& f,const Res& r,bool read) {
     if (!r || r->error) { f.fail(r ? r->error : "resource missing"); return; }
     auto& snap = f.resources.try_emplace(r->id,Snapshot{r,r->state,{},r->subStates}).first->second;
     if (!read || f.written.contains(r->id)) return;
+    if (f.producer && (r->desc.Width > (8u<<20) ||
+        (r->shadow && r->shadow->size() > (8u<<20)))) {
+        f.fail("producer input exceeds budget"); return;
+    }
     auto data = Contents(r);
+    if (!data && !f.producer) {
+        if (auto pass = r->producer.lock()) {
+            for (auto& obj : pass->definitions) f.add(obj);
+            for (auto& [rid,prior] : pass->resources) {
+                auto [entry,added] = f.resources.try_emplace(rid,prior);
+                if (added) continue;
+                auto& current = entry->second;
+                if (rid == r->id) {
+                    current.state = prior.state;
+                    current.subStates = prior.subStates;
+                } else if (prior.initial && current.initial && prior.initial != current.initial &&
+                           *prior.initial != *current.initial) {
+                    f.fail("conflicting producer input");
+                    return;
+                } else if (!current.initial) current.initial = prior.initial;
+            }
+            f.prefix.AppendAligned(pass->commands);
+            const Id sync = NewId();
+            WriteFence(f.objects,sync,0);
+            WriteSignal(f.prefix,pass->lastQueue,sync,1);
+            f.written.insert(r->id);
+            dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(),2,"ddi12",
+                "replay prerequisite: offscreen pass for resource #%llu",r->id);
+            return;
+        }
+    }
+    if (f.producer && data) {
+        f.retained += data->size();
+        if (f.retained > (8u<<20)) { f.fail("producer data exceeds budget"); return; }
+    }
     if (!data) {
         if (!snap.initial) dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(),2,"ddi12",
             "missing initial data #%llu %llux%u format=%u mip=%u cpu=%u flags=%x history=%s",r->id,r->desc.Width,r->desc.Height,
@@ -1151,6 +1196,7 @@ void SaveInitial(Frame& f,const Res& r,bool read) {
 
 void SimulateCopy(const Copy& copy) {
     // A CPU mirror can only stand in for GPU data with a known upload history.
+    copy.dst->producer.reset();
     auto& dst = copy.dst->shadow;
     copy.dst->history = "invalid texture layout";
     if (!copy.src || !copy.rows) { dst.reset(); return; }
@@ -1184,44 +1230,73 @@ void SimulateCopy(const Copy& copy) {
                    input+copy.from+UINT64(y)*copy.srcPitch,size_t(copy.size));
 }
 
-void Device::execute(List& l,Queue& queue) {
-    if (frame && !frame->error) {
-        auto& f = *frame;
-        if (!l.closed) f.fail("executed list was not closed");
-        if (l.error) {
-            dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(),2,"ddi12","list #%llu rejected: %s",l.id,l.error);
-            f.fail(l.error);
+void RecordSubmission(Frame& f,List& l,Queue& queue) {
+    if (!l.closed) f.fail("executed list was not closed");
+    if (l.error) {
+        dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(),2,"ddi12","list #%llu rejected: %s",l.id,l.error);
+        f.fail(l.error);
+    }
+    if (l.type != queue.type) f.fail("command list type mismatch");
+    if (f.lastQueue != queue.id || !l.tables.empty()) f.orderBefore(queue.id);
+    for (auto& [id,obj] : l.objects) f.add(obj);
+    for (auto& [id,r] : l.resources) SaveInitial(f,r,l.reads.contains(id));
+    // Shader-visible descriptors are read at submission, RTVs/DSVs at recording.
+    std::unordered_set<Id> seen = l.reads;
+    std::unordered_set<const View*> emitted;
+    for (auto& [heap,start,count,clear,position] : l.tables) {
+        for (UINT i=0;i<count;++i) {
+            auto it = heap->views.find(start+i);
+            if (it == heap->views.end()) {
+                if (count == 1) f.fail("unresolved descriptor");
+                continue; // sparse tables can contain unbound slots
+            }
+            auto& view = it->second;
+            if (!view.emit) { f.fail("unsupported descriptor"); continue; }
+            if (view.resource && seen.insert(view.resource->id).second) {
+                auto written = l.firstWrite.find(view.resource->id);
+                SaveInitial(f,view.resource,!clear && (written == l.firstWrite.end() || written->second > position));
+            }
+            if (emitted.insert(&view).second) view.emit(f.commands,view.dest);
         }
-        if (l.type != queue.type) f.fail("command list type mismatch");
-        if (f.lastQueue != queue.id || !l.tables.empty()) f.orderBefore(queue.id);
-        for (auto& [id,obj] : l.objects) f.add(obj);
-        for (auto& [id,r] : l.resources) SaveInitial(f,r,l.reads.contains(id));
-        // Shader-visible descriptors are read at submission, RTVs/DSVs at recording.
-        std::unordered_set<Id> seen = l.reads;
-        std::unordered_set<const View*> emitted;
-        for (auto& [heap,start,count,clear,position] : l.tables) {
-            for (UINT i=0;i<count;++i) {
-                auto it = heap->views.find(start+i);
-                if (it == heap->views.end()) {
-                    if (count == 1) f.fail("unresolved descriptor");
-                    continue; // sparse tables can contain unbound slots
-                }
-                auto& view = it->second;
-                if (!view.emit) { f.fail("unsupported descriptor"); continue; }
-                if (view.resource && seen.insert(view.resource->id).second) {
-                    auto written = l.firstWrite.find(view.resource->id);
-                    SaveInitial(f,view.resource,!clear && (written == l.firstWrite.end() || written->second > position));
-                }
-                if (emitted.insert(&view).second) view.emit(f.commands,view.dest);
+    }
+    f.written.insert(l.writes.begin(),l.writes.end());
+    const Id baked = NewId();
+    WriteReset(f.commands,l.id,baked,l.allocator,0,l.type);
+    f.commands.AppendAligned(l.commands);
+    WriteClose(f.commands,l.id,baked);
+    WriteExecute(f.commands,queue.id,{&baked,1});
+    f.lastQueue = queue.id;
+}
+void Device::execute(const std::shared_ptr<List>& list,const std::shared_ptr<Queue>& queue) {
+    auto& l = *list;
+    if (frame && !frame->error) {
+        frame->add(queue);
+        frame->add(list);
+        RecordSubmission(*frame,l,*queue);
+    }
+    // The UMD may get a complete, independent drawing pass for a small
+    // offscreen surface only once, long before an application samples it.
+    // Freeze the producing submission, including all of its data at execution.
+    // Never retain a partial pass, a swap chain or a recursive dependency.
+    std::shared_ptr<Frame> producer;
+    if (!l.error && l.outputs.size() == 1 && l.writes.size() == 1 &&
+        l.resources.size() <= 32 && l.commands.Size() < (1u<<20) &&
+        l.type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
+        auto output = *l.outputs.begin();
+        const auto& d = l.resources.at(output)->desc;
+        if (l.writes.contains(output) && !l.reads.contains(output) && d.Width <= 256 && d.Height <= 256 &&
+            (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)) {
+            producer = std::make_shared<Frame>();
+            producer->producer = true;
+            producer->add(queue);
+            producer->add(list);
+            RecordSubmission(*producer,l,*queue);
+            if (producer->error) producer.reset();
+            else {
+                producers.push_back(producer);
+                if (producers.size() > 8) producers.pop_front();
             }
         }
-        f.written.insert(l.writes.begin(),l.writes.end());
-        const Id baked = NewId();
-        WriteReset(f.commands,l.id,baked,l.allocator,0,l.type);
-        f.commands.AppendAligned(l.commands);
-        WriteClose(f.commands,l.id,baked);
-        WriteExecute(f.commands,queue.id,{&baked,1});
-        f.lastQueue = queue.id;
     }
     for (auto& t : l.transitions) t.resource->transition(t.sub,t.after);
     for (auto& c : l.copies) SimulateCopy(c);
@@ -1229,6 +1304,7 @@ void Device::execute(List& l,Queue& queue) {
         auto& target = *l.resources[id];
         target.shadow.reset();
         target.history = "rendered";
+        target.producer = producer;
     }
 }
 void Execute(QueueHandle h,UINT n,const ListHandle* handles) {
@@ -1254,8 +1330,7 @@ void Execute(QueueHandle h,UINT n,const ListHandle* handles) {
                 continue;
             }
         }
-        if (dev.frame && !dev.frame->error) {dev.frame->add(q); dev.frame->add(l);}
-        dev.execute(*l,*q);
+        dev.execute(l,q);
     }
 }
 void CreateFence(HRESULT hr,DeviceHandle d,D3D12DDI_HFENCE h,const D3D12DDIARG_CREATE_FENCE*) {
@@ -1326,7 +1401,7 @@ bool Flush(Frame& f,Id queue,Id backbuffer,UINT interval) {
     WriteInitialContentsList(s,initial);
     WriteCaptureScope(s,f.number);
     WriteCaptureBegin(s,states);
-    if (!send(s) || !send(f.commands)) return false;
+    if (!send(s) || (!f.prefix.Empty() && !send(f.prefix)) || !send(f.commands)) return false;
     WritePresent(s,queue,backbuffer,interval);
     WriteCaptureEnd(s,backbuffer);
     if (!send(s)) return false;
