@@ -701,7 +701,29 @@ void SRV(DeviceHandle d, const D3D12DDIARG_CREATE_SHADER_RESOURCE_VIEW_0002* a, 
     D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
     desc.Format = a->Format;
     desc.Shader4ComponentMapping = a->Shader4ComponentMapping;
-    if (a->ResourceDimension == D3D12DDI_RD_TEXTURE2D && a->Tex2D.ArraySize <= 1) {
+    const bool array = v->resource && v->resource->desc.DepthOrArraySize > 1;
+    if (a->ResourceDimension == D3D12DDI_RD_TEXTURECUBE) {
+        auto& c = a->TexCube;
+        if (c.NumCubes > 1 || c.First2DArrayFace) {
+            desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
+            desc.TextureCubeArray = {c.MostDetailedMip,c.MipLevels,c.First2DArrayFace,c.NumCubes,c.ResourceMinLODClamp};
+        } else {
+            desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+            desc.TextureCube = {c.MostDetailedMip,c.MipLevels,c.ResourceMinLODClamp};
+        }
+    } else if (a->ResourceDimension == D3D12DDI_RD_TEXTURE3D) {
+        desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+        desc.Texture3D = {a->Tex3D.MostDetailedMip,a->Tex3D.MipLevels,a->Tex3D.ResourceMinLODClamp};
+    } else if (a->ResourceDimension == D3D12DDI_RD_TEXTURE1D) {
+        auto& t = a->Tex1D;
+        if (array || t.ArraySize > 1 || t.FirstArraySlice) {
+            desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE1DARRAY;
+            desc.Texture1DArray = {t.MostDetailedMip,t.MipLevels,t.FirstArraySlice,t.ArraySize,t.ResourceMinLODClamp};
+        } else {
+            desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE1D;
+            desc.Texture1D = {t.MostDetailedMip,t.MipLevels,t.ResourceMinLODClamp};
+        }
+    } else if (a->ResourceDimension == D3D12DDI_RD_TEXTURE2D && !array && !a->Tex2D.FirstArraySlice && a->Tex2D.ArraySize <= 1) {
         desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
         desc.Texture2D = {a->Tex2D.MostDetailedMip,a->Tex2D.MipLevels,a->Tex2D.PlaneSlice,a->Tex2D.ResourceMinLODClamp};
     } else if (a->ResourceDimension == D3D12DDI_RD_TEXTURE2D) {
@@ -1251,7 +1273,11 @@ void RecordSubmission(Frame& f,List& l,Queue& queue) {
                 continue; // sparse tables can contain unbound slots
             }
             auto& view = it->second;
-            if (!view.emit) { f.fail("unsupported descriptor"); continue; }
+            if (!view.emit) {
+                if (!f.error) dcf_drv::DebugLog(CaptureIpcClient::Get().GetLogLevel(),2,"ddi12",
+                    "unsupported descriptor type=%u index=%u resource=%llu",UINT(heap->desc.Type),start+i,view.dest.resource);
+                f.fail("unsupported descriptor"); continue;
+            }
             if (view.resource && seen.insert(view.resource->id).second) {
                 auto written = l.firstWrite.find(view.resource->id);
                 SaveInitial(f,view.resource,!clear && (written == l.firstWrite.end() || written->second > position));
