@@ -4,6 +4,9 @@
 #include <cwchar>
 
 #include "capture/ddi11_adapter.h"
+#ifdef DCF_DDI12
+#include "capture/ddi12_adapter.h"
+#endif
 #include "common/ipc_protocol.h"
 #include "common/logging.h"
 #include "common/process_filter.h"
@@ -456,6 +459,17 @@ HRESULT WINAPI OpenAdapter12(void* pArgs) {
         return E_FAIL;
     }
     HRESULT hr = g_dx1x.OpenAdapter12(pArgs);
+#ifdef DCF_DDI12
+    if (SUCCEEDED(hr)) {
+        bool attach = false;
+        LONG level = 0;
+        wchar_t exe[dcf_drv::kMaxExeNameLen] = {};
+        QuerySharedControlState(attach, level, exe, dcf_drv::kMaxExeNameLen);
+        if (attach && !dcf::AttachAdapter12(pArgs)) {
+            dcf_drv::DebugLog(level, 1, "ddi12", "Unsupported adapter, continuing with passthrough");
+        }
+    }
+#endif
     if (logLevel >= 3 || FAILED(hr)) {
         dcf_drv::DebugLog(logLevel > 1 ? logLevel : 1, 3, "nvldumd",
                          "OpenAdapter12 -> hr=0x%08X", static_cast<unsigned>(hr));

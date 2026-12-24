@@ -212,7 +212,44 @@ if(WDK_D3D10UMDDI_CANDIDATES)
         src/proxy/nvldumdx.rc
     )
     target_link_libraries(nvldumdx PRIVATE ddi11_capture_static advapi32)
+
+    option(DCF_ENABLE_DDI12 "Build the D3D12 DDI backend (WDK 26100+)" ON)
+    if(DCF_ENABLE_DDI12 AND EXISTS "${WDK_UM_INCLUDE_DIR}/d3d12umddi.h")
+        file(STRINGS "${WDK_UM_INCLUDE_DIR}/d3d12umddi.h" DCF_DDI12_HEADER
+             REGEX "^#define D3D12DDI_BUILD_VERSION_0110 ")
+        if(DCF_DDI12_HEADER)
+            add_library(ddi12_capture_static STATIC
+                src/capture/ddi12_signature.cpp
+                src/capture/ddi12_shader.cpp
+                src/capture/ddi12_adapter.cpp
+            )
+            target_include_directories(ddi12_capture_static PUBLIC
+                "${WDK_UM_INCLUDE_DIR}" "${WDK_VER_DIR}/shared")
+            target_link_libraries(ddi12_capture_static PUBLIC ddi11_capture_static)
+            target_compile_definitions(nvldumdx PRIVATE DCF_DDI12)
+            target_link_libraries(nvldumdx PRIVATE ddi12_capture_static)
+            if(BUILD_TESTING)
+                foreach(t test_ddi12 test_ddi12_flow)
+                    add_executable(${t} tests/unit/${t}.cpp src/ctl/ring_sink.cpp)
+                    target_link_libraries(${t} PRIVATE ddi12_capture_static dcf_rdc_io_static d3d12 d3dcompiler advapi32)
+                endforeach()
+            endif()
+        else()
+            message(WARNING "D3D12 capture requires WDK 26100 or newer. Building D3D11 only.")
+        endif()
+    endif()
 else()
     message(STATUS "WDK d3d10umddi.h not yet installed; building WDK-independent targets only.")
     set(HAVE_WDK_D3D10UMDDI FALSE)
+endif()
+
+if(BUILD_TESTING)
+    add_test(NAME test_driver_slots COMMAND powershell.exe -NoProfile -ExecutionPolicy Bypass
+             -File "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_driver_slots.ps1")
+    foreach(name test_dxbc_recover test_rdc_writer test_ring_stream test_launcher_core test_ddi12 test_ddi12_flow proxy_load_test)
+        if(TARGET ${name})
+            add_test(NAME ${name} COMMAND ${name} WORKING_DIRECTORY "$<TARGET_FILE_DIR:${name}>")
+            set_tests_properties(${name} PROPERTIES RUN_SERIAL TRUE)
+        endif()
+    endforeach()
 endif()

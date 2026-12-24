@@ -205,7 +205,8 @@ RawDxbcScanResult ScanForDxbcHeaderSEH(const uint32_t* pCode, uintptr_t scanFloo
 
         const uint32_t partFourCC = partPtr[0];
         const uint32_t partLen    = partPtr[1];
-        if (partFourCC != kFourCC_SHDR && partFourCC != kFourCC_SHEX) {
+        if (partFourCC != kFourCC_SHDR && partFourCC != kFourCC_SHEX &&
+            partFourCC != MakeFourCC('D', 'X', 'I', 'L')) {
             return res;
         }
 
@@ -214,9 +215,16 @@ RawDxbcScanResult ScanForDxbcHeaderSEH(const uint32_t* pCode, uintptr_t scanFloo
         if (codeDwords < 2 || codeDwords > (16u * 1024u * 1024u)) {
             return res;
         }
-        if (partLen != codeDwords * 4u) {
+        // The D3D12 runtime's DXBC to DXIL conversion may align the
+        // enclosing part to a 16-byte boundary while SizeInUint32 excludes padding.
+        const uint32_t programBytes = codeDwords * 4u;
+        const bool dxil = partFourCC == MakeFourCC('D', 'X', 'I', 'L');
+        if (partLen != programBytes && !(dxil && partLen >= programBytes && partLen - programBytes < 16 && !(partLen & 3u))) {
             return res;
         }
+        if (dxil && (codeDwords < 6 || pCode[2] != partFourCC ||
+            pCode[4] < 16u || pCode[4] > programBytes - 8u ||
+            pCode[5] > programBytes - 8u - pCode[4])) return res;
 
         const uintptr_t partAddr = reinterpret_cast<uintptr_t>(partPtr);
         const uint32_t* cursor = partPtr;
@@ -253,7 +261,7 @@ RawDxbcScanResult ScanForDxbcHeaderSEH(const uint32_t* pCode, uintptr_t scanFloo
             bool offsetsValid = true;
             for (uint32_t i = 0; i < hdr->numChunks; ++i) {
                 uint32_t off = chunkOffsets[i];
-                if (off < minHeaderSize || off + sizeof(DxbcPartHeader) > hdr->fileLength) {
+                if (off < minHeaderSize || off > hdr->fileLength - sizeof(DxbcPartHeader)) {
                     offsetsValid = false;
                     break;
                 }
